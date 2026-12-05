@@ -9,7 +9,8 @@
 
 typedef struct {
   uint16_t cid, reg;
-  dk_fixture fixtures[2][2];
+  uint8_t kinds[DK_MAX_ROUNDS], ties[DK_MAX_ROUNDS];
+  dk_fixture fixtures[DK_MAX_ROUNDS][DK_MAX_ROUND_TIES];
   unsigned creations, orphan, lose_write;
 } fixture_cup;
 
@@ -26,11 +27,14 @@ static fixture_cup* mock_find(void* ctx, dk_round_key key)
 static int mock_read(void* ctx, dk_round_key key, unsigned n, dk_fixture* out)
 {
   fixture_cup* src = mock_find(ctx, key);
-  if (!src || src->orphan || (key.round.kind != OPENING && key.round.kind != FINAL_KIND)) return 0;
-  unsigned r = key.round.kind == FINAL_KIND;
-  assert(n == 2 - r);
-  memcpy(out, src->fixtures[r], n * sizeof *out);
-  return 1;
+  if (!src || src->orphan) return 0;
+  for (unsigned r = 0; r < DK_MAX_ROUNDS; r++) {
+    if (src->kinds[r] != key.round.kind) continue;
+    assert(n == src->ties[r]);
+    memcpy(out, src->fixtures[r], n * sizeof *out);
+    return 1;
+  }
+  return 0;
 }
 
 static void mock_create(void* ctx, dk_round_key key, unsigned n, unsigned index, uint32_t (*pairs)[2])
@@ -38,7 +42,10 @@ static void mock_create(void* ctx, dk_round_key key, unsigned n, unsigned index,
   fixture_db* db = ctx;
   fixture_cup* src = mock_find(ctx, key);
   assert(src && !src->orphan && index < n);
-  dk_fixture* f = &src->fixtures[key.round.kind == FINAL_KIND][index];
+  unsigned r = 0;
+  while (r < DK_MAX_ROUNDS && src->kinds[r] != key.round.kind) r++;
+  assert(r < DK_MAX_ROUNDS && src->ties[r] == n);
+  dk_fixture* f = &src->fixtures[r][index];
   assert(f->status == DK_ABSENT);
   src->creations++;
   if (src->lose_write) { src->lose_write = 0; return; }
@@ -212,11 +219,101 @@ static void test_native_adapter(unsigned test_width)
   printf("Scratch native creator, calendar and result path passed with %u-byte match IDs\n", width);
 }
 
+static void test_staggered(void)
+{
+  const uint8_t kinds[] = {OPENING, 0x21, 0x25, 0x33, 0x34, FINAL_KIND};
+  fixture_db db = {.cups = {{.cid = 56, .reg = 68, .ties = {6, 8, 4, 2, 1}},
+                            {.cid = 301, .reg = 510, .ties = {15, 15, 8, 4, 2, 1}}}};
+  const dk_runtime io = {mock_read, mock_create, &db};
+  const unsigned counts[] = {22, 46}, rounds[] = {5, 6};
+  const unsigned oversized[] = {49, 64, 92};
+  dk_runner runs[2] = {0};
+  uint64_t played[2] = {0};
+  for (unsigned i = 0; i < 2; i++) {
+    uint32_t words[5 + 2 * DK_MAX_CLUBS + DK_MAX_ROUNDS + 2 * (DK_MAX_CLUBS - 1)];
+    unsigned len;
+    assert(scanf("%u", &len) == 1 && len <= sizeof words / sizeof *words);
+    for (unsigned j = 0; j < len; j++) assert(scanf("%u", &words[j]) == 1);
+    unsigned count = counts[i], first_ref = 6 + 2 * count;
+    assert(len > first_ref + 1 && words[0] == 2 && words[4] == count);
+    domestic_knockout graph = {0};
+    unsigned saved = words[first_ref];
+    words[first_ref] = i == 0 ? 14 : 31; /* a late entrant in the opening tie */
+    assert(!domestic_knockout_init(&graph, words, len));
+    words[first_ref] = count + 1; /* winner from the same round */
+    assert(!domestic_knockout_init(&graph, words, len));
+    words[first_ref] = words[first_ref + 1];
+    assert(!domestic_knockout_init(&graph, words, len));
+    words[first_ref] = saved;
+    words[5 + count] = 7;
+    assert(!domestic_knockout_init(&graph, words, len));
+    words[5 + count] = 1;
+    assert(!domestic_knockout_init(&graph, words, len - 1));
+    for (unsigned j = 0; j < sizeof oversized / sizeof *oversized; j++) {
+      words[4] = oversized[j];
+      assert(!domestic_knockout_init(&graph, words, len));
+    }
+    words[4] = count;
+    assert(domestic_knockout_init(&graph, words, len));
+    assert(graph.cid == db.cups[i].cid && graph.reg == db.cups[i].reg && graph.rounds == rounds[i]);
+    dk_round_plan dates[DK_MAX_ROUNDS];
+    for (unsigned r = 0; r < rounds[i]; r++) {
+      db.cups[i].kinds[r] = kinds[r];
+      dates[r] = (dk_round_plan){EDITION * 365 + 95 + 7 * r, kinds[r]};
+    }
+    assert(dk_runner_init(&runs[i], &graph, dates, rounds[i]));
+  }
+  for (unsigned r = 0; r < DK_MAX_ROUNDS; r++) {
+    for (unsigned i = 0; i < 2; i++) {
+      if (r >= rounds[i]) continue;
+      dk_runner* run = &runs[i];
+      fixture_cup* cup = &db.cups[i];
+      unsigned n = cup->ties[r], before = cup->creations;
+      assert(run->completed == r);
+      if (r == 1 && i == 0) {
+        cup->lose_write = 1;
+        assert(dk_step(run, &io, 1) == DK_ERROR);
+        assert(dk_recover(run, &io) == DK_WAIT && run->completed == r);
+        before++;
+      }
+      for (unsigned t = 0; t < n; t++) {
+        assert(dk_step(run, &io, 1) == DK_CHANGED && cup->creations == before + t + 1);
+        dk_fixture* match = &cup->fixtures[r][t];
+        assert(match->status == DK_PENDING && match->home != match->away);
+        assert(run->cup.entry[match->home - 1] <= r + 1 && run->cup.entry[match->away - 1] <= r + 1);
+        played[i] |= (UINT64_C(1) << (match->home - 1)) | (UINT64_C(1) << (match->away - 1));
+        if (t + 1 < n) finish(match);
+        if (!t) assert(dk_recover(run, &io) == DK_WAIT && run->completed == r);
+      }
+      assert(dk_step(run, &io, 1) == DK_WAIT && cup->creations == before + n);
+      if (r + 1 < rounds[i]) {
+        uint32_t pair[2];
+        assert(dk_pair(&run->cup, run->cup.cid, run->cup.reg, EDITION, run->cup.end[r + 1], pair) == 0);
+        assert(cup->fixtures[r + 1][0].status == DK_ABSENT);
+      }
+      finish(&cup->fixtures[r][n - 1]);
+      assert(dk_recover(run, &io) == (r + 1 < rounds[i] ? DK_WAIT : DK_FINISHED));
+      assert(run->completed == r + 1 && cup->creations == before + n);
+    }
+  }
+  for (unsigned i = 0; i < 2; i++) {
+    assert(played[i] == (UINT64_C(1) << counts[i]) - 1 && dk_champion(&runs[i].cup));
+    assert(dk_step(&runs[i], &io, 1) == DK_FINISHED);
+    assert(db.cups[i].creations == counts[i] - 1 + (i == 0));
+  }
+  puts("Staggered runner: 22 and 46 clubs, isolated progression and interrupted recovery passed");
+}
+
 int main(int argc, char** argv)
 {
   const uint16_t owners[] = {1, 2, 56, 68, 1, 301, 510, 0};
   assert(fl26_swiss_domestic_owners(owners, sizeof owners / sizeof owners[0]) == 2);
-  fixture_db db = {.cups = {{.cid = 56, .reg = 68}, {.cid = 301, .reg = 510}}};
+  if (argc > 1 && !strcmp(argv[1], "staggered")) {
+    test_staggered();
+    return 0;
+  }
+  fixture_db db = {.cups = {{.cid = 56, .reg = 68, .kinds = {OPENING, FINAL_KIND}, .ties = {2, 1}},
+                            {.cid = 301, .reg = 510, .kinds = {OPENING, FINAL_KIND}, .ties = {2, 1}}}};
   const dk_runtime io = {mock_read, mock_create, &db};
   fixture_cup *a = &db.cups[0], *b = &db.cups[1];
   dk_runner one = fresh(56, 68, EDITION), two = fresh(301, 510, EDITION);

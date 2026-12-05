@@ -12,14 +12,16 @@ typedef struct {
   uint32_t edition, clubs[DK_MAX_CLUBS], winners[DK_MAX_CLUBS - 1];
   uint16_t cid, reg;
   uint8_t count, rounds, end[DK_MAX_ROUNDS + 1]; /* cumulative tie offsets (end[0] = 0) */
+  uint8_t entry[DK_MAX_CLUBS]; /* first eligible round, one-based */
   uint8_t source[DK_MAX_CLUBS - 1][2];
 } domestic_knockout;
 
 /* Counted by the packet length: version, cid, reg, edition, club count, IDs,
-   then tie count and pairs of references for each round. A state starts zeroed. */
+   entry rounds (v2 only), then tie count and pairs of references for each round.
+   A state starts zeroed. */
 static inline int dk_init(domestic_knockout* state, const uint32_t* words, unsigned len)
 {
-  if (!state || !words || len < 5 || words[0] != 1 || !words[1] || words[1] >= 1024
+  if (!state || !words || len < 5 || (words[0] != 1 && words[0] != 2) || !words[1] || words[1] >= 1024
       || !words[2] || words[2] >= 1024 || !words[3] || words[4] < 2 || words[4] > DK_MAX_CLUBS
       || len < 5 + words[4]) return 0;
   domestic_knockout next = {0};
@@ -36,33 +38,48 @@ static inline int dk_init(domestic_knockout* state, const uint32_t* words, unsig
       if (next.clubs[j] == club) return 0;
     next.clubs[i] = club;
   }
-  for (unsigned remaining = count; remaining > 1; ) {
-    unsigned round = next.rounds, survivors = 1;
-    while (2 * survivors < remaining) survivors *= 2;
-    unsigned ties = remaining - survivors;
-    if (round >= DK_MAX_ROUNDS || ties > DK_MAX_ROUND_TIES || cursor >= len
-        || words[cursor++] != ties || len - cursor < 2 * ties) return 0;
+  int staggered = words[0] == 2;
+  if (staggered && len - cursor < count) return 0;
+  for (unsigned i = 0; i < count; i++) {
+    unsigned entry = staggered ? words[cursor++] : 1;
+    if (!entry || entry > DK_MAX_ROUNDS) return 0;
+    next.entry[i] = (uint8_t)entry;
+  }
+  unsigned remaining = 0;
+  while (done < count - 1) {
+    unsigned round = next.rounds;
+    if (round >= DK_MAX_ROUNDS || cursor >= len) return 0;
+    for (unsigned i = 0; i < count; i++) remaining += next.entry[i] == round + 1;
+    unsigned ties = words[cursor++];
+    if (!ties || ties > DK_MAX_ROUND_TIES || 2 * ties > remaining || len - cursor < 2 * ties) return 0;
+    if (!staggered) {
+      unsigned survivors = 1;
+      while (2 * survivors < remaining) survivors *= 2;
+      if (ties != remaining - survivors) return 0;
+    }
     for (unsigned t = 0; t < ties; t++) {
       for (unsigned side = 0; side < 2; side++) {
         unsigned ref = words[cursor++];
         if (!ref || ref > count + done || used[ref]) return 0;
-        if (ref <= count) {
-          /* Only byes can reach the second round without a prior win. */
-          if (round > 1 || (round == 1 && 2 * done == count)) return 0;
-        } else if (!round || ref - count - 1 < next.end[round - 1]) return 0;
+        if (ref <= count && next.entry[ref - 1] > round + 1) return 0;
+        if (!staggered) {
+          if (ref <= count && round > 1) return 0;
+          if (ref > count && (!round || ref - count - 1 < next.end[round - 1])) return 0;
+        }
         used[ref] = 1;
         next.source[done + t][side] = (uint8_t)ref;
       }
     }
     done += ties;
     next.end[++next.rounds] = (uint8_t)done;
-    remaining = survivors;
+    remaining -= ties;
   }
-  if (cursor != len) return 0;
+  if (remaining != 1 || cursor != len) return 0;
   if (state->edition) {
     return state->cid == next.cid && state->reg == next.reg && state->edition == next.edition
         && state->count == next.count && state->rounds == next.rounds
         && !memcmp(state->clubs, next.clubs, sizeof next.clubs)
+        && !memcmp(state->entry, next.entry, sizeof next.entry)
         && !memcmp(state->end, next.end, sizeof next.end)
         && !memcmp(state->source, next.source, sizeof next.source);
   }

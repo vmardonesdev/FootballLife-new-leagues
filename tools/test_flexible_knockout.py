@@ -1,4 +1,4 @@
-"""Planner tests, plus a shared Python/native fixture when run with --native."""
+"""Knockout planner tests and native graph and runner fixtures (--native)."""
 
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from domestic_knockout import knockout_payload, plan_knockout
+from domestic_knockout import knockout_payload, plan_cohort_knockout, plan_knockout
 import leaguebuilder as B
 import mkleague as M
 from test_advanced_domestic_cups import competition, regulation
@@ -116,6 +116,94 @@ class FlexibleKnockout(unittest.TestCase):
                              [1, pair["cid"], pair["reg"], 2027, 22])
 
 
+class StaggeredKnockout(unittest.TestCase):
+    def test_delayed_entry_and_byes(self):
+        cases = [([(13, 1), (9, 2)], [6, 8, 4, 2, 1], [1, 0, 0, 0, 0]),
+                 ([(4, 1), (2, 4)], [1, 1, 1, 1, 1], [2, 1, 0, 1, 0]),
+                 ([(32, 1), (16, 2)], [16, 16, 8, 4, 2, 1], [0, 0, 0, 0, 0, 0])]
+        for cohorts, ties, byes in cases:
+            with self.subTest(cohorts=cohorts):
+                plan = plan_cohort_knockout(cohorts)
+                self.assertEqual(plan, plan_cohort_knockout(cohorts))
+                self.assertEqual([len(stage["ties"]) for stage in plan["rounds"]], ties)
+                self.assertEqual([stage["byes"] for stage in plan["rounds"]], byes)
+                entries = [stage for size, stage in cohorts for _ in range(size)]
+                active = set()
+                next_ref = len(entries) + 1
+                for number, stage in enumerate(plan["rounds"], 1):
+                    arrived = {ref for ref, entry in enumerate(entries, 1) if entry == number}
+                    active.update(arrived)
+                    self.assertEqual(stage["incoming"], len(arrived))
+                    self.assertEqual(stage["entrants"], len(active))
+                    for home, away in stage["ties"]:
+                        active.remove(home)
+                        active.remove(away)
+                    active.update(range(next_ref, next_ref + len(stage["ties"])))
+                    next_ref += len(stage["ties"])
+                self.assertEqual(active, {2 * len(entries) - 1})
+                self.assertEqual(plan["matches"], len(entries) - 1)
+
+    def test_invalid_and_oversized(self):
+        for cohorts in ([(2, True)], [(2, 0)], [(2, 7)], [(2, "2")]):
+            with self.assertRaisesRegex(ValueError, "entry_round"):
+                plan_cohort_knockout(cohorts)
+        for cohorts in ([(1, 1), (4, 2)], [(2, 2)], [(2, 1), (2, 3)], [(32, 1), (16, 6)],
+                        [(12, 1), (18, 2), (16, 3)]):
+            with self.assertRaisesRegex(ValueError, "6 played rounds"):
+                plan_cohort_knockout(cohorts)
+
+    def test_larger_fields_balance_offline_but_remain_unsupported(self):
+        witnesses = [([(33, 1), (12, 3), (4, 4)], [9, 12, 12, 8, 4, 2, 1], 33),
+                     ([(32, 1), (32, 2)], [16, 16, 16, 8, 4, 2, 1], 48),
+                     ([(32, 1), (32, 2), (28, 4)], [16, 16, 16, 16, 12, 8, 4, 2, 1], 48)]
+        for cohorts, ties, peak in witnesses:
+            with self.subTest(total=sum(size for size, _ in cohorts)):
+                active, fields = 0, []
+                for round_no, n in enumerate(ties, 1):
+                    active += sum(size for size, entry in cohorts if entry == round_no)
+                    fields.append(active)
+                    self.assertLessEqual(2 * n, active)
+                    self.assertLessEqual(n, 16)
+                    active -= n
+                self.assertEqual(max(fields), peak)
+                self.assertEqual(active, 1)
+                self.assertEqual(sum(ties), sum(size for size, _ in cohorts) - 1)
+                with self.assertRaisesRegex(ValueError, "2–48"):
+                    plan_cohort_knockout(cohorts)
+
+    def test_original_and_added_divisions_preserve_identity_and_selection(self):
+        request = {"kind": "national", "code": "CHILE_D1_CUP", "original": {"cid": 56, "reg": 68},
+                   "format": "knockout", "divisions": [{"added": "Lower"},
+                                                        {"original": 67, "top": 9, "entry_round": 2}]}
+        regs = {67: regulation(55, 67, "Top", 12, league=True), 68: regulation(56, 68, "Cup", 32)}
+        comps = competition(55, "CHILE_D1_LEAGUE") + competition(56, "CHILE_D1_CUP")
+        regions = {55: 18, 56: 18}
+        recipe = {"advanced_domestic_cups": [request]}
+        cups = B.plan_advanced_domestic_cups(recipe, comps, regs, regions)
+        added = [{"name": "Lower", "rid": 350, "cid": 300, "region": 18, "clubs": 13}]
+        current = {350: {"cid": 300, "edition": 2027, "clubs": list(range(13, 0, -1))},
+                   67: {"cid": 55, "edition": 2027, "clubs": list(range(15, 27))}}
+        prior = {67: {"cid": 55, "edition": 2026, "complete": True,
+                      "clubs": list(range(14, 26)), "standings": [14, *range(25, 14, -1)]}}
+        owners = {68: {"cid": 56, "code": request["code"], "suppress_stock": True}}
+        with patch.object(B, "game_leagues", return_value=[(67, 55, "Top", prior[67]["clubs"])]):
+            B.plan_domestic_participants(cups, recipe, None, added, regs, regions)
+            with self.assertRaisesRegex(B.BuildError, "entry_round requires"):
+                B.plan_domestic_participants([{"code": request["code"], "cid": 56}],
+                                             recipe, None, added, regs, regions)
+        cup = cups[0]
+        self.assertEqual(cup["participant_count"], 22)
+        self.assertEqual(cup["knockout"], plan_cohort_knockout([(13, 1), (9, 2)]))
+        words = knockout_payload(cup, owners, 68, 2027, current, prior)
+        self.assertEqual(words[:5], [2, 56, 68, 2027, 22])
+        self.assertEqual(words[5:27], [*range(1, 14), *range(25, 16, -1)])
+        self.assertEqual(words[27:49], [1] * 13 + [2] * 9)
+        with self.assertRaisesRegex(ValueError, "previous-edition"):
+            knockout_payload(cup, owners, 68, 2027, current)
+        with self.assertRaisesRegex(B.BuildError, "planning only"):
+            B.require_advanced_domestic_cup_runtime(cups)
+
+
 def run_native():
     root = Path(__file__).resolve().parent / "native"
     zig = os.environ.get("ZIG") or shutil.which("zig")
@@ -131,6 +219,22 @@ def run_native():
         subprocess.run([zig, "cc", "-O2", "-fno-sanitize=undefined",
                         str(root / "test_domestic_knockout.c"), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], input="\n".join(lines) + "\n", text=True, check=True)
+        runner = Path(folder) / "domestic_runner.exe"
+        subprocess.run([zig, "cc", "-O2", "-fno-sanitize=undefined",
+                        str(root / "test_domestic_runner.c"), "-o", str(runner)], check=True)
+        for args in ([], ["wide"]):
+            subprocess.run([str(runner), *args], check=True)
+        lines = []
+        for first, late, cid, reg in [(13, 9, 56, 68), (30, 16, 301, 510)]:
+            cup, owners, _ = fixture(first + late, cid=cid, reg=reg)
+            cup.update(divisions=[{"reg": 67, "cid": 55, "clubs": first},
+                                  {"reg": 69, "cid": 57, "clubs": late, "entry_round": 2}],
+                       knockout=plan_cohort_knockout([(first, 1), (late, 2)]))
+            current = {67: {"edition": 2027, "cid": 55, "clubs": list(range(1, first + 1))},
+                       69: {"edition": 2027, "cid": 57, "clubs": list(range(first + 1, first + late + 1))}}
+            words = knockout_payload(cup, owners, reg, 2027, current)
+            lines.append(" ".join(map(str, [len(words), *words])))
+        subprocess.run([str(runner), "staggered"], input="\n".join(lines) + "\n", text=True, check=True)
 
 
 if __name__ == "__main__":

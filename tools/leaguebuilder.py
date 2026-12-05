@@ -3350,7 +3350,7 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
         for src in sources:
             if not isinstance(src, dict):
                 raise BuildError("%s: invalid domestic division" % cup["code"])
-            key = set(src) - {"top"}
+            key = set(src) - {"top", "entry_round"}
             row = None
             if key == {"original"} and type(src["original"]) is int:
                 row = original.get(src["original"])
@@ -3369,13 +3369,21 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
                 raise BuildError("%s: Top N must be between 1 and %d" % (cup["code"], clubs))
             regs.add(reg)
             cids.add(cid)
-            divisions.append(dict(reg=reg, cid=cid, clubs=clubs, **({"top": top} if "top" in src else {})))
+            division = {"reg": reg, "cid": cid, "clubs": clubs}
+            if "top" in src:
+                division["top"] = top
+            if "entry_round" in src:
+                if cup.get("format") != "knockout":
+                    raise BuildError("%s: entry_round requires the knockout format" % cup["code"])
+                division["entry_round"] = src["entry_round"]
+            divisions.append(division)
         cup["divisions"] = divisions
         cup["participant_count"] = sum(d.get("top", d["clubs"]) for d in divisions)
         if cup.get("format") == "knockout":
-            from domestic_knockout import plan_knockout
+            from domestic_knockout import plan_cohort_knockout
             try:
-                cup["knockout"] = plan_knockout(cup["participant_count"])
+                cup["knockout"] = plan_cohort_knockout([(d.get("top", d["clubs"]), d.get("entry_round", 1))
+                                                      for d in divisions])
             except ValueError as exc:
                 raise BuildError("%s: %s" % (cup["code"], exc)) from exc
 
