@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QDialogButtonBox, QLabel, QLineEdit
 from test_cups_page import App, B, Cups, activate_cups, ok, qa, recipe
 from test_advanced_domestic_cups import competition, regulation
 from modstudio.pages import domestic as D
+from modstudio import qualification_data as Q
 
 
 TOP = D.Division(("original", 67), "Liga de Primera", "Chile", 4, "calendar", 16)
@@ -70,6 +71,7 @@ def metric(editor, index):
 def run():
     queued = []
     with ExitStack() as stack:
+        stack.enter_context(patch.object(D.RemoveCupsDialog, "exec", lambda dialog: int(dialog.confirm.isEnabled())))
         for obj, name, kwargs in (
             (D, "domestic_catalog", {"return_value": ([TOP, LOWER], [ORIGINAL, SUPER, FIJI, NZ], {67: "Chile"})}),
             (D, "competition_preview", {"side_effect": preview}),
@@ -136,7 +138,7 @@ def run():
             editor.remove_competition()
         editor._timer.stop()
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
-        editor.opt_in.setChecked(True)
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         ok("validation status lives in the overview and checking starts automatically",
            editor.overview.isAncestorOf(editor.validation_status)
            and not hasattr(editor, "check") and editor._timer.isActive())
@@ -286,9 +288,9 @@ def run():
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         editor.set_identity("name", "Copa Chile Revised")
         with patch.object(D, "ask", return_value=True):
-            editor.opt_in.setChecked(False)
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
         editor.tree.setCurrentItem(editor.items[("advanced", added)])
-        with patch.object(D, "ask", return_value=True):
+        with patch.object(D.RemoveCupsDialog, "exec", lambda dialog: int(dialog.confirm.isEnabled())):
             editor.remove_button.click()
         page.apply_section(section)
         qa.processEvents()
@@ -326,7 +328,7 @@ def run():
         ok("a deferred new legacy draft remains discoverable before the old editor mounts",
            source in editor.items and editor.entries[source].title == "Fixture Legacy Cup")
         editor.select(editor.items[source], force=True)
-        with patch.object(D, "ask", return_value=True):
+        with patch.object(D.RemoveCupsDialog, "exec", lambda dialog: int(dialog.confirm.isEnabled())):
             editor.remove_button.click()
         ok("removing an unapplied legacy cup removes its leaf and disables only that draft",
            source not in editor.items and not editor.legacy_cells(source)[1][0].isChecked())
@@ -355,7 +357,7 @@ def transitions():
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         ok("original advanced tabs are disabled and explain how to enable them",
            all(not editor.tabs.isTabEnabled(i) and "Enable advanced" in editor.tabs.tabToolTip(i) for i in (1, 2, 3)))
-        editor.opt_in.setChecked(True)
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         editor.set_field("divisions", [{"original": 67}])
         complete(editor, queued)
         editor.tabs.setCurrentIndex(1)
@@ -377,15 +379,15 @@ def transitions():
         editor.check_plan()
         ok("identical verified staggered request reuses the checked result", not queued)
         with patch.object(D, "ask", return_value=False):
-            editor.opt_in.setChecked(False)
-        ok("cancel restores the checkbox and keeps the advanced draft", editor.opt_in.isChecked()
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
+        ok("cancel restores the checkbox and keeps the advanced draft", editor.opt_in.currentData()
            and editor.requests[ORIGINAL.code]["divisions"] == [{"original": 67, "entry_round": 1}])
         editor.set_field("draw", {"method": "shuffle", "seed": 42})
         editor.check_plan()
         work, done = queued.pop()
         with patch.object(D, "ask", return_value=True):
-            editor.opt_in.setChecked(False)
-        editor.opt_in.setChecked(True)
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         editor.tabs.setCurrentIndex(1)
         done(work(None))
         ok("pending obsolete result cannot replace the re-enabled draft or its logos",
@@ -442,18 +444,19 @@ def removal_and_picker():
         ok("protected originals offer no Remove Cup button", not editor.removable() and editor.remove_button.isHidden())
         editor.tree.setCurrentItem(editor.items[key])
         before = deepcopy(app.project.recipe)
-        with patch.object(D, "ask", return_value=False):
+        with patch.object(D.RemoveCupsDialog, "exec", return_value=0):
             editor.remove_button.click()
         ok("cancelling removal leaves the draft and recipe intact", key in editor.items and app.project.recipe == before)
-        with patch.object(D, "ask", return_value=True):
+        with patch.object(D.RemoveCupsDialog, "exec", lambda dialog: int(dialog.confirm.isEnabled())):
             editor.remove_button.click()
         ok("removing a saved Classic cup removes its leaf immediately and stages the change",
            key not in editor.items and app.project.recipe == before and page.apply_button.isEnabled())
         page.discard_button.click()
-        qa.processEvents()
+        QTest.qWait(35)
+        editor = page.domestic_section["editor"]
         ok("discard restores the removed cup", key in editor.items and app.project.recipe == before)
         editor.tree.setCurrentItem(editor.items[key])
-        with patch.object(D, "ask", return_value=True):
+        with patch.object(D.RemoveCupsDialog, "exec", lambda dialog: int(dialog.confirm.isEnabled())):
             editor.remove_button.click()
         page.apply_button.click()
         qa.processEvents()
@@ -498,19 +501,21 @@ def removal_and_picker():
         app.project.touch()
         QTest.qWait(35)
         editor.tree.setCurrentItem(editor.items[("ours", "Alpha", 0)])
-        with patch.object(D, "error") as blocked:
-            editor.remove_button.click()
-        ok("National Cup Winner allocation blocks removal and keeps the cup and qualification",
-           blocked.called and "Continental Qualification" in blocked.call_args.args[-1]
-           and alpha["cup"] and alpha["europe"] == [[0, 2]])
-        alpha.pop("europe")
-        with patch.object(D, "ask", return_value=True), patch.object(D, "error", side_effect=lambda *args: (_ for _ in ()).throw(AssertionError(args[-1]))):
-            editor.remove_button.click()
-        alpha["europe"] = [[0, 2]]
-        page.apply_button.click()
-        ok("Apply rechecks dependencies added after staging a removal",
-           alpha["cup"] and alpha["europe"] == [[0, 2]]
-           and "Continental Qualification" in page.sections[1]["message"].text())
+        with patch.object(Q, "metadata", return_value=((), (), {})):
+            dialog = D.RemoveCupsDialog(editor)
+            dialog.selected.add(("ours", "Alpha", 0))
+            dialog.show_review()
+            ok("review shows the Cup Winner destination and next league position without changing the recipe",
+               dialog.confirm.isEnabled() and dialog.effects.topLevelItem(0).text(2) == "Position 1"
+               and alpha["cup"] and alpha["europe"] == [[0, 2]])
+            dialog.reject()
+            alpha.pop("europe")
+            editor.stage_removals({("ours", "Alpha", 0)}, bulk=True)
+            alpha["europe"] = [[0, 2]]
+            page.apply_button.click()
+            ok("Apply rechecks dependencies added after staging a removal",
+               alpha["cup"] and alpha["europe"] == [[0, 2]]
+               and "Removal dependencies changed" in page.domestic_section["message"].text())
         page.close()
 
 
@@ -529,7 +534,7 @@ def bulk_cup_removal():
         QTest.qWait(35)
         editor = page.domestic_section["editor"]
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
-        editor.opt_in.setChecked(True)
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         editor._timer.stop()
         national, supercup = ("ours", "Alpha", 0), ("ours", "Alpha", 1)
         game, fiji = ("game", 1, 0), ("ours", "Fiji Premier", 0)
@@ -550,16 +555,16 @@ def bulk_cup_removal():
            {national, supercup, game, fiji} <= dialog.selected and country.checkState(0) == D.Qt.Checked)
         dialog.close()
         with patch.object(D, "ask", return_value=True):
-            editor.opt_in.setChecked(False)
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
         editor._timer.stop()
         batch = {national, supercup, game, fiji}
         before = deepcopy(app.project.recipe)
-        alpha["europe"] = [[0, 2]]
+        alpha["cinematics"] = {"cup": "local fixture"}
         with patch.object(D, "error") as blocked:
             editor.stage_removals(batch, bulk=True)
         ok("a blocked dependency prevents staging the entire batch",
            blocked.called and batch <= editor.items.keys() and not editor.bulk_sources)
-        alpha.pop("europe")
+        alpha.pop("cinematics")
         editor.stage_removals(batch, bulk=True)
         ok("bulk removal is staged across both Classic owners without a plan request",
            not (batch & editor.items.keys()) and app.project.recipe == before
@@ -569,12 +574,12 @@ def bulk_cup_removal():
         editor = page.domestic_section["editor"]
         ok("Discard restores the entire bulk staging transaction", batch <= editor.items.keys())
         editor.stage_removals(batch, bulk=True)
-        alpha["europe"] = [[0, 2]]
+        alpha["cinematics"] = {"cup": "local fixture"}
         page.apply_button.click()
         ok("Apply rechecks the entire batch and leaves the recipe unchanged on failure",
            app.project.recipe["game_cups"] == before["game_cups"] and alpha["cup"]
-           and "Continental Qualification" in page.domestic_section["message"].text())
-        alpha.pop("europe")
+           and "cinematics" in page.domestic_section["message"].text())
+        alpha.pop("cinematics")
         page.apply_button.click()
         QTest.qWait(35)
         after = deepcopy(app.project.recipe)
@@ -584,6 +589,92 @@ def bulk_cup_removal():
            and not after["leagues"][-1].get("cup"))
         ok("one Undo and Redo restore the entire batch", app.project.undo() and app.project.recipe == before
            and app.project.redo() and app.project.recipe == after)
+        page.close()
+
+
+def conversion_and_reassignment():
+    queued = []
+    alpha_division = D.Division(("added", "Alpha"), "Alpha", "Test", 2, clubs=12, tier=1)
+    def owner_preview(recipe, base, _check):
+        planned = B.B.plan_advanced_domestic_cups(recipe, COMPS, REGS, REGIONS)
+        B.B.plan_domestic_participants(planned, recipe, base,
+                                      [{"name": "Alpha", "rid": 610, "cid": 500, "region": 26, "clubs": 12}],
+                                      REGS, REGIONS)
+        return {record["code"]: record for record in planned}
+    with patch.object(D, "domestic_catalog", return_value=([alpha_division], [ORIGINAL], {67: "Chile"})), \
+            patch.object(D, "is_27", return_value=True), patch.object(Q, "metadata", return_value=((), (), {})), \
+            patch.object(D.B, "game_tops", return_value=[]), patch.object(D.B, "game_leagues", return_value=[]), \
+            patch.object(D, "competition_preview", side_effect=owner_preview), \
+            patch.object(D, "run_job", side_effect=lambda fn, done, failed: queued.append((fn, done))):
+        app, page, editor = controls(True)
+        league = app.project.recipe["leagues"][0]
+        league["europe"] = [[1, 0], [2, 2], [0, 2]]
+        saved = deepcopy(app.project.recipe)
+        app.project._forget()
+        key, supercup = ("ours", "Alpha", 0), ("ours", "Alpha", 1)
+        editor.tree.setCurrentItem(editor.items[key])
+        with patch.object(D, "ask", return_value=True):
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
+        complete(editor, queued)
+        ok("Classic to Advanced keeps a single Ours leaf, name, required references and usable preview",
+           editor._active.key == key and editor._active.title == "Old cup" and metric(editor, 0) == "12"
+           and editor.items[key].text(2) == "Ours" and app.project.recipe == saved)
+        page.apply_button.click()
+        QTest.qWait(35)
+        saved_plan = deepcopy(app.project.recipe["advanced_domestic_cups"])
+        editor = page.domestic_section["editor"]
+        editor.tree.setCurrentItem(editor.items[key])
+        with patch.object(D, "ask", return_value=False):
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
+        ok("cancelling a lossy restore keeps the existing Advanced plan", editor.opt_in.currentData() and editor.requests)
+        with patch.object(D, "ask", return_value=True):
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
+        complete(editor, queued)
+        page.apply_button.click()
+        QTest.qWait(35)
+        ok("restoring Classic preserves the saved recipe and one Undo restores its Advanced plan",
+           app.project.recipe == saved and app.project.undo() and app.project.recipe["advanced_domestic_cups"] == saved_plan
+           and app.project.redo() and app.project.recipe == saved)
+        QTest.qWait(35)
+        editor = page.domestic_section["editor"]
+        league_dialog = B.LeagueDialog(page, app.project, app.project.recipe["leagues"][0])
+        league_dialog.navigation.setCurrentRow(league_dialog.CUPS)
+        links = league_dialog.domestic_links
+        ok("League Editor shows one shared relationship row for the National Cup and its Super Cup",
+           links.tree.topLevelItemCount() == 2 and "Classic" in links.tree.topLevelItem(0).text(1))
+        links.tree.setCurrentItem(links.tree.topLevelItem(0))
+        with patch.object(page, "show_domestic") as navigate:
+            original_name = league_dialog.name.text()
+            league_dialog.name.setText("Unsaved")
+            links.button.click()
+            ok("navigation retains an unsaved league edit instead of discarding it",
+               "Save or discard" in links.note.text() and not navigate.called)
+            league_dialog.name.setText(original_name)
+            links.button.click()
+            QTest.qWait(30)
+            navigate.assert_called_once_with(competition=key)
+        dialog = D.RemoveCupsDialog(editor)
+        dialog.selected.add(key)
+        dialog.show_review()
+        ok("review includes the actual dependent Super Cup and preserves qualification before confirmation",
+           dialog.reviewed[0] == {key, supercup} and dialog.effects.topLevelItem(0).text(2) == "Position 3"
+           and app.project.recipe == saved)
+        app.project.recipe["leagues"][0]["europe"].insert(2, [3, 1])
+        dialog.accept()
+        ok("stale confirmation refreshes the review without accepting", not dialog.result()
+           and dialog.effects.topLevelItem(0).text(2) == "Position 4")
+        app.project.recipe["leagues"][0]["europe"].pop(2)
+        dialog.show_review()
+        editor.stage_removals({key}, bulk=True, expected=dialog.reviewed)
+        ok("staging automatic changes keeps persistent qualification untouched", app.project.recipe == saved)
+        page.apply_button.click()
+        outcome = deepcopy(app.project.recipe)
+        league = outcome["leagues"][0]
+        ok("one Apply removes both cups and keeps every continental place",
+           not league.get("cup") and not league.get("supercup") and league["europe"] == [[1, 0], [2, 2], [3, 2]])
+        ok("one Undo and Redo restore both cups and the complete qualification patch",
+           app.project.undo() and app.project.recipe == saved and app.project.redo() and app.project.recipe == outcome)
+        dialog.close()
         page.close()
 
 
@@ -600,7 +691,7 @@ def bulk_round_rules():
             patch.object(D, "competition_preview", side_effect=large_preview) as build:
         app, page, editor = controls(True)
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
-        editor.opt_in.setChecked(True)
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         ok("edited plan automatically enters checking state before the worker runs",
            editor.validation_status.text() == "Checking plan" and editor._timer.isActive())
         QTest.qWait(550)
@@ -748,6 +839,7 @@ if __name__ == "__main__":
     transitions()
     removal_and_picker()
     bulk_cup_removal()
+    conversion_and_reassignment()
     bulk_round_rules()
     worker_shutdown()
     initialization()

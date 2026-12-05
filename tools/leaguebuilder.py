@@ -3284,7 +3284,7 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
     league_regions = {region_of_cid[M.reg_cid(row)] for row in regrow.values()
                       if row[M.R_TYPE] in (4, fl26world.SPLIT_TOTAL) and M.get_tier(row) == 1
                       and M.reg_cid(row) in region_of_cid}
-    seen_codes, seen_cids, seen_regs = set(), set(), set()
+    seen_codes, seen_cids, seen_regs, seen_classic = set(), set(), set(), set()
     planned = []
     for request in requests:
         if not isinstance(request, dict) or request.get("kind") not in ("national", "league"):
@@ -3307,7 +3307,32 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
         except ValueError as exc:
             raise BuildError("%s: %s" % (code, exc)) from exc
 
-        if "original" in request:
+        if "classic" in request:
+            anchor = request["classic"]
+            if (identity_fields != {"kind", "code", "classic"} or not re.fullmatch(r"FL_ADV_[A-Z0-9_]{1,20}", code)
+                    or code in stock_codes or not isinstance(anchor, dict) or set(anchor) != {"source", "host"}):
+                raise BuildError("%s: invalid Classic cup planning owner" % code)
+            source, host = anchor["source"], anchor["host"]
+            if source == "ours" and isinstance(host, str):
+                league = next((row for row in recipe.get("leagues", ()) if row.get("name") == host), {})
+                flag = "cup" if kind == "national" else "league_cup"
+                if not league.get(flag) or league.get("above") or league.get("exhibition") or league.get("others"):
+                    raise BuildError("%s: its Classic cup slot is unavailable" % code)
+                name = league.get(flag + "_name") or host + (" Cup" if kind == "national" else " League Cup")
+            elif source == "game" and type(host) is int and kind == "league":
+                owner = next((row for row in recipe.get("game_cups", ())
+                              if qualification_regulation_id(row.get("league")) == host), {})
+                if not owner or not owner.get("league_cup", True) or host not in regrow:
+                    raise BuildError("%s: its Classic League Cup slot is unavailable" % code)
+                name = owner.get("name") or text(regrow[host][M.R_NAME:M.R_NAME + M.NAME_SLOT]) + " League Cup"
+            else:
+                raise BuildError("%s: invalid Classic cup planning owner" % code)
+            key = source, host, kind
+            if key in seen_classic:
+                raise BuildError("%s: its Classic cup slot has two plans" % code)
+            seen_classic.add(key)
+            planned.append({"ownership": "classic-planning", "kind": kind, "code": code, "name": name, "classic": anchor})
+        elif "original" in request:
             if identity_fields != {"kind", "code", "original"}:
                 raise BuildError("Advanced domestic cup %s must retain the original name and code" % code)
             target = request["original"]
@@ -3384,6 +3409,12 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
         if not isinstance(sources, list) or not sources:
             raise BuildError("%s: select at least one domestic division" % cup["code"])
         region = regions.get(cup.get("cid"))
+        if cup.get("ownership") == "classic-planning":
+            anchor = cup["classic"]
+            owner = original.get(anchor["host"]) if anchor["source"] == "game" else added.get(anchor["host"].casefold())
+            if not owner or not owner[2]:
+                raise BuildError("%s: its Classic associated division is unavailable" % cup["code"])
+            region = owner[2]
         regs, cids, divisions = set(), set(), []
         for src in sources:
             if not isinstance(src, dict):
@@ -11011,6 +11042,8 @@ def stage_advanced_domestic_cups(pl, db, *, legacy_regs):
     comp, regs, ents = (M.load(db, name) for name in
                         ("Competition.bin", "CompetitionRegulation.bin", "CompetitionEntry.bin"))
     cups = pl.get("advanced_domestic_cups") or []
+    if any(cup.get("ownership") == "classic-planning" for cup in cups):
+        raise BuildError("Classic cup plans need a verified ledger and runtime ownership handoff before staging")
     if any(cup.get("divisions") for cup in cups):
         from domestic_participants import validate_memberships
         by_cid = competition_entry_teams(ents)

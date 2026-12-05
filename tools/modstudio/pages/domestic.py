@@ -1,6 +1,7 @@
 """Domestic competition workspace. Legacy forms retain their existing field patches."""
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from hashlib import sha256
 import json
 import os
 
@@ -29,6 +30,7 @@ from ..ui import ask, error, hint, pick_file, row, run_job
 from .builder import PictureField, pixmap, world_copy
 from .cup_editors import CupConflict, GameCupsEditor, OurCupsEditor, cup_removal_problem
 from .remove_cups import RemoveCupsDialog
+from .cup_removal import qualification_reassignments
 from .domestic_widgets import (BEST_PLACED_HELP, DIVISION_DETAIL, AddCupDialog, ClubSelection, CupDate, CupFlow, CupMetrics, FormatPicker, RoundRuleEditor, choice,
                                format_capacity, round_name, facts_grid)
 
@@ -221,6 +223,7 @@ class DomesticEditor(QWidget):
         self.requests = deepcopy(self.baseline)
         self._added_countries = {}
         self.bulk_sources = set()
+        self.pending_removal = None
         self.identity_base = deepcopy((project.recipe.get("edits") or {}).get("competitions") or {})
         self.identities = deepcopy(self.identity_base)
         self.divisions, self.originals, self.game_countries = domestic_catalog(project)
@@ -395,6 +398,7 @@ class DomesticEditor(QWidget):
             return
         self._legacy = fresh
         for entry in (entry for entry in fresh if entry.enabled):
+            entry = self.with_classic_plan(entry)
             self.entries[entry.key] = entry
             item = self.items[entry.key]
             item.setText(0, entry.title)
@@ -410,8 +414,10 @@ class DomesticEditor(QWidget):
         self.can_add = bool(self.creation_catalog())
         key = key or (self._active.key if self._active else None)
         added = []
+        legacy = [self.with_classic_plan(c) for c in self._legacy if c.enabled]
+        anchored_codes = {entry.code for entry in legacy if entry.code}
         for code, settings in self.requests.items():
-            if "original" in settings and any(c.code == code for c in self.originals):
+            if code in anchored_codes or ("original" in settings and any(c.code == code for c in self.originals)):
                 continue
             sources = settings.get("divisions") or []
             first = next((d for d in self.divisions if sources and sources[0].get(d.source[0]) == d.source[1]), None)
@@ -423,7 +429,7 @@ class DomesticEditor(QWidget):
                                      code=code, logo=settings.get("logo"), kind=settings.get("kind", "")))
         originals = [replace(c, title=self.identities.get(str(c.cid), {}).get("name") or c.title,
                              logo=self.identities.get(str(c.cid), {}).get("logo")) for c in self.originals]
-        leaves = [*originals, *(c for c in self._legacy if c.enabled), *added]
+        leaves = [*originals, *legacy, *added]
         self.entries.clear()
         self.items.clear()
         with QSignalBlocker(self.tree):
@@ -540,9 +546,10 @@ class DomesticEditor(QWidget):
             else:
                 kind = self.requests.get(entry.code, {}).get("kind") or entry.kind or ("national" if entry.can_customize else None)
         if entry:
-            mode = _("Advanced format") if self.fl27 and entry.code in self.requests else (
-                _("Original format") if entry.key[0] == "original" else _("Classic format"))
-            self.heading_details.setText(" · ".join(filter(None, (_(entry.country), _(CUP_NAMES.get(kind, "Domestic Cup")), mode))))
+            mode = _("Advanced format") if self.fl27 and entry.code in self.requests else _("Classic format")
+            origin = _("Original") if entry.key[0] == "original" else _("Ours")
+            self.heading_details.setText(" · ".join(filter(None, (_(entry.country), _(CUP_NAMES.get(kind, "Domestic Cup")),
+                                                                  origin, mode))))
         else:
             self.heading_details.clear()
         self.heading_logo.setPixmap(item.icon(0).pixmap(QSize(48, 48)) if entry else QPixmap())
@@ -594,7 +601,7 @@ class DomesticEditor(QWidget):
         self.update_heading(entry, item)
         if entry is None:
             self.detail.addStretch(1)
-        elif entry.key[0] in ("game", "ours"):
+        elif entry.key[0] in LEGACY_TYPES and entry.code not in self.requests:
             self.mount_legacy(entry)
         elif reusable:
             self.__dict__.update(parked[2])
@@ -647,10 +654,10 @@ class DomesticEditor(QWidget):
 
         logo.changed = logo_changed
         mode = self.section_card(top, "Format mode")
-        mode.addRow(hint(_("Classic format")))
-        kind = LEGACY_TYPES[entry.key[0]][entry.key[2]]
-        if self.fl27 and kind != "super":
-            mode.addRow(hint(_("Advanced conversion is unavailable for generated Classic cups. This cup keeps its existing identity and registration.")))
+        self.format_selector(mode, False, self.can_plan_classic(entry))
+        if self.competition_kind(entry) != "super":
+            mode.addRow(hint(_("Advanced planning keeps this cup's Classic slot. Apply any Classic edits before changing format.")
+                             if self.fl27 else _(FL26)))
         self.identity_section(top, entry.code, entry.cid, entry.reg)
         scroll = QScrollArea(widgetResizable=True)
         scroll.setFrameShape(QScrollArea.NoFrame)
@@ -696,7 +703,7 @@ class DomesticEditor(QWidget):
         return {"view": self.view_state(), "base": self.base, "baseline": deepcopy(self.baseline),
                 "requests": deepcopy(self.requests), "identity_base": deepcopy(self.identity_base),
                 "identities": deepcopy(self.identities), "added_countries": dict(self._added_countries),
-                "bulk_sources": set(self.bulk_sources)}
+                "bulk_sources": set(self.bulk_sources), "pending_removal": deepcopy(self.pending_removal)}
 
     def can_rebase(self, recipe):
         return (self.baseline == advanced_requests(recipe)
@@ -706,10 +713,12 @@ class DomesticEditor(QWidget):
         self.baseline = deepcopy(self.requests)
         self.identity_base = deepcopy(self.identities)
         self.bulk_sources.clear()
+        self.pending_removal = None
 
     def restore_draft(self, draft):
         self._added_countries = dict(draft.get("added_countries", {}))
         self.bulk_sources = set(draft.get("bulk_sources", ()))
+        self.pending_removal = deepcopy(draft.get("pending_removal"))
         self.base, self.baseline = draft["base"], deepcopy(draft["baseline"])
         self.requests = deepcopy(draft["requests"])
         self.identity_base, self.identities = deepcopy(draft["identity_base"]), deepcopy(draft["identities"])
@@ -758,11 +767,12 @@ class DomesticEditor(QWidget):
         generation = getattr(self.project, "_gen", None)
         inputs = self.plan_inputs()
         world_key = id(recipe), generation, inputs
+        classic_check = self.restored_classic_slots()
         local_fields = ("round_rules", "round_dates", "group_dates", "draw")
         topology = [{k: v for k, v in request.items() if k not in local_fields}
                     if isinstance(request, dict) else request for request in proposed]
-        shape_key = world_key, topology
-        plan_key = world_key, proposed
+        shape_key = world_key, topology, classic_check
+        plan_key = world_key, proposed, classic_check
         cached_shape = self._shape_cache
         player_check = (self._player_cache[1] if self._player_cache and self._player_cache[0] == world_key
                         else PreviewPlayerValidation())
@@ -800,7 +810,7 @@ class DomesticEditor(QWidget):
                     if previous_assets == player_check.assets:
                         shape = cached_shape[1]
                 if shape is None:
-                    shape = competition_preview(draft, base, player_check.check) if proposed else {}
+                    shape = competition_preview(draft, base, player_check.check) if proposed or classic_check else {}
             except (B.BuildError, ValueError, OSError) as exc:
                 return ({}, str(exc).replace("Top N", _("Best Placed Teams"))), None
             plans = {}
@@ -870,7 +880,7 @@ class DomesticEditor(QWidget):
         if self.base != self.project.base:
             raise CupConflict(_("The game tables changed. Your draft is kept; Discard to reload the current project."))
         proposed = self.proposed(recipe)
-        if any(code in self.requests for code in self.changed_requests()):
+        if any(code in self.requests for code in self.changed_requests()) or self.restored_classic_slots():
             if not is_27(getattr(self.project.app, "game", None)):
                 raise CupConflict(_(FL26))
             if not self._checked or self._checked[:3] != (self._version, getattr(self.project, "_gen", None), self.plan_inputs()):
@@ -1026,7 +1036,7 @@ class DomesticEditor(QWidget):
             if not country:
                 continue
             options = choices.setdefault(country, {})
-            if c.enabled or (country, kind) in occupied:
+            if c.enabled or (country, kind) in occupied or (self.pending_removal and c.key in self.pending_removal[0]):
                 continue
             if source == "ours" and ((kind == "super" and not by_key[(source, host, 0)].enabled)
                                       or (kind == "league" and host in calendar)):
@@ -1132,58 +1142,80 @@ class DomesticEditor(QWidget):
     def country_search(self, query):
         return lambda country: query in country_text(country or "")
 
-    def removal_problem(self, keys):
-        recipe = self.project.recipe
+    def removal_plan(self, selected, *, recipe=None, staged=False):
+        recipe = self.project.recipe if recipe is None else recipe
         leagues = {row["name"]: row for row in recipe.get("leagues", ())}
+        eligible = {key for key, entry in self.entries.items() if self.is_removable(entry)}
+        keys = set(selected)
+        prior_keys = self.pending_removal[0] if not staged and self.pending_removal else set()
+        if not staged and keys - eligible:
+            raise CupConflict(_("An original or unavailable competition cannot be removed."))
         section = self.page.sections[1]
-        mounted = dict.get(section, "editor")
+        editor = dict.get(section, "editor")
         owed = section["owed"]
         draft = owed[1] if owed else None
-        state = mounted.state() if mounted is not None else draft["state"] if draft else {}
-        for key in self.entries:
-            if key not in keys:
-                continue
-            entry = self.entries[key]
-            if not self.is_removable(entry):
-                return _("Original competitions are protected.")
-            if key[0] not in LEGACY_TYPES:
-                continue
-            if problem := cup_removal_problem(recipe, key, removing=keys, leagues=leagues):
-                return f"{entry.title}: {problem}"
-            if key[0] == "ours" and key[2] == 0:
-                sibling = ("ours", key[1], 1)
-                if state.get(key[1], (False,) * 4)[3] and sibling not in keys:
-                    return f"{entry.title}: " + _("Remove the associated Super Cup first.")
-        if set(keys) - self.entries.keys():
-            return _("The available competitions changed. Select the cups again.")
-        return ""
+        state = editor.state() if editor is not None else draft["state"] if draft else {}
+        hosts = {host for source, host, role in (key for key in keys if key[0] == "ours") if role == 0}
+        for host in hosts:
+            sibling = ("ours", host, 1)
+            if (leagues.get(host, {}).get("supercup") or state.get(host, (False,) * 4)[3]) and sibling not in keys | prior_keys:
+                if staged or sibling not in eligible:
+                    raise CupConflict(_("%s: its dependent Super Cup cannot be safely removed.") % host)
+                keys.add(sibling)
+        for key in sorted(keys, key=str):
+            if key[0] in LEGACY_TYPES:
+                if problem := cup_removal_problem(recipe, key, removing=keys | prior_keys, leagues=leagues, reassigning=True):
+                    title = self.entries[key].title if key in self.entries else str(key[1])
+                    raise CupConflict(f"{title}: {problem}")
+        changes, moves = qualification_reassignments(self.project, recipe, hosts)
+        return keys, changes, moves
+
+    def prepare_removals(self, recipe):
+        if self.pending_removal is None:
+            return False
+        keys, changes, moves = self.pending_removal
+        if self.removal_plan(keys, recipe=recipe, staged=True) != (keys, changes, moves):
+            raise CupConflict(_("Removal dependencies changed. Discard the draft and review the removal again."))
+        if changes:
+            from .. import qualification_data as Q
+            recipe.update(Q.preview(recipe, changes))
+        return bool(changes)
 
     def remove_competition(self):
-        if not self.removable():
-            return
-        key = self._active.key
-        if problem := self.removal_problem({key}):
-            error(self, _("Remove Cup"), problem)
-            return
-        if ask(self, _("Remove Cup"), _("Remove %s from this world? The change takes effect when you Apply.") % self._active.title):
-            self.stage_removals({key})
+        if self.removable():
+            self.remove_cups({self._active.key})
 
-    def remove_cups(self):
+    def remove_cups(self, selected=None):
         dialog = RemoveCupsDialog(self)
+        if selected:
+            dialog.selected.update(selected)
+            dialog.update_selection()
+            dialog.show_review()
         self.project.changed.connect(dialog.reject)
         try:
             accepted = dialog.exec()
+            if accepted:
+                self.stage_removals(dialog.selected, bulk=True, expected=dialog.reviewed)
         finally:
             self.project.changed.disconnect(dialog.reject)
             dialog.deleteLater()
-        if accepted:
-            self.stage_removals(dialog.selected, bulk=True)
 
-    def stage_removals(self, keys, *, bulk=False):
+    def stage_removals(self, keys, *, bulk=False, expected=None):
         if not keys:
             return
-        if problem := self.removal_problem(keys):
-            error(self, _("Remove Cups"), problem)
+        try:
+            planned = self.removal_plan(keys)
+            if expected is not None and planned != expected:
+                raise CupConflict(_("Removal dependencies changed. Review the selection again."))
+            keys = planned[0]
+            if self.pending_removal:
+                prior = self.pending_removal
+                if self.removal_plan(prior[0], staged=True) != prior:
+                    raise CupConflict(_("An earlier removal changed. Discard the draft and review it again."))
+                planned = self.removal_plan(keys | prior[0], staged=True)
+            bulk = bulk or bool(planned[1]) or len(keys) > 1
+        except CupConflict as exc:
+            error(self, _("Remove Cups"), str(exc))
             return
         indexes = {}
         advanced = False
@@ -1203,12 +1235,14 @@ class DomesticEditor(QWidget):
                     return
                 legacy.append(control)
         if bulk:
+            self.pending_removal = planned
             self.bulk_sources.update(key[0] for key in keys)
         for key in keys:
-            if key[0] == "advanced":
+            code = self.entries[key].code
+            if key[0] == "advanced" or self.requests.get(code, {}).get("classic"):
                 advanced = True
-                del self.requests[key[1]]
-                self._added_countries.pop(key[1], None)
+                self.requests.pop(code)
+                self._added_countries.pop(code, None)
         for control in legacy:
             if bulk:
                 with QSignalBlocker(control):
@@ -1251,20 +1285,93 @@ class DomesticEditor(QWidget):
         else:
             self.page.domestic_selection_changed()
 
+    def with_classic_plan(self, entry):
+        source, host, _role = entry.key
+        anchor = {"source": source, "host": host}
+        code = next((code for code, request in self.requests.items()
+                     if request.get("classic") == anchor and request["kind"] == self.competition_kind(entry)), "")
+        return replace(entry, code=code) if code else entry
+
+    def restored_classic_slots(self):
+        if not self.fl27 or not self.project.base:
+            return ()
+        removed = self.pending_removal[0] if self.pending_removal else ()
+        slots = []
+        for code in self.baseline.keys() - self.requests.keys():
+            request = self.baseline[code]
+            if not isinstance(owner := request.get("classic"), dict):
+                continue
+            source = owner.get("source")
+            roles = LEGACY_TYPES.get(source, ())
+            if request.get("kind") not in roles or "host" not in owner:
+                continue
+            key = (source, owner["host"], roles.index(request["kind"]))
+            if key in self.entries and key not in removed:
+                slots.append(key)
+        return tuple(sorted(slots, key=str))
+
+    def restoring_classic(self):
+        return bool(self._active and self._active.key in self.restored_classic_slots())
+
+    def can_plan_classic(self, entry):
+        source, host, role = entry.key
+        if not self.fl27 or not self.project.base or self.competition_kind(entry) == "super":
+            return False
+        section = self.page.sections[source == "ours"]
+        owner = section["editor"]
+        if owner is None or host in owner.dirty_keys():
+            return False
+        associated = ("original" if source == "game" else "added", host)
+        return any(division.source == associated for division in self.divisions)
+
+    def format_selector(self, form, advanced, switchable):
+        self.opt_in = choice(((False, _("Classic")), (True, _("Advanced · Planning only"))), advanced)
+        self.opt_in.setEnabled(switchable)
+        self.opt_in.currentIndexChanged.connect(lambda _: self.customize(self.opt_in.currentData()))
+        form.addRow(_("Mode"), self.opt_in)
+
     def customize(self, enabled):
         entry = self._active
+        key = entry.key
+        request = self.requests.get(entry.code, {})
+        if enabled and key[0] in LEGACY_TYPES and self.can_plan_classic(entry):
+            source, host, _role = key
+            kind = self.competition_kind(entry)
+            if not ask(self, _("Plan in Advanced format"), _("The Classic identity, calendar and qualification references are kept. Review the initial divisions and choose Advanced rules and dates separately. Build stays blocked while this plan is enabled.")):
+                with QSignalBlocker(self.opt_in):
+                    self.opt_in.setCurrentIndex(self.opt_in.findData(False))
+                return
+            digest = sha256(repr((source, host, kind)).encode()).hexdigest()[:15].upper()
+            code = "FL_ADV_C" + digest
+            if code in self.requests:
+                with QSignalBlocker(self.opt_in):
+                    self.opt_in.setCurrentIndex(self.opt_in.findData(False))
+                error(self, _("Format mode"), _("This planning identifier is already in use."))
+                return
+            anchor = ("original" if source == "game" else "added", host)
+            divisions = self.new_sources(self.order.country(entry.country), "league", anchor)
+            self.requests[code] = {"kind": kind, "code": code, "format": "knockout",
+                                   "classic": {"source": source, "host": host},
+                                   "divisions": [dict([division]) for division in divisions]}
+            self.fill_tree(key)
+            self.edited()
+            return
         if enabled and self.fl27 and entry.can_customize and entry.code not in self.requests:
             divisions, _recovered = self.original_start(entry)
             self.requests[entry.code] = {"kind": "national", "code": entry.code, "format": "knockout",
                                         "original": {"cid": entry.cid, "reg": entry.reg},
                                         "divisions": [dict([division]) for division in divisions]}
-        elif not enabled and self.requests.get(entry.code, {}).get("original"):
-            if not ask(self, _("Restore original format"),
-                       _("Discard this cup's advanced configuration and restore the original format? The change is a draft until Apply.")):
+        elif not enabled and (request.get("original") or request.get("classic")):
+            if not ask(self, _("Restore Classic format"),
+                       _("Restore the retained Classic participants, format, rules and dates? Advanced group settings, draw choices and other Advanced-only settings will be discarded on Apply.")):
                 with QSignalBlocker(self.opt_in):
-                    self.opt_in.setChecked(True)
+                    self.opt_in.setCurrentIndex(self.opt_in.findData(True))
                 return
             self.requests.pop(entry.code)
+            if request.get("classic"):
+                self.fill_tree(key)
+                self.edited()
+                return
         else:
             return
         self.edited(remount=True)
@@ -1302,13 +1409,14 @@ class DomesticEditor(QWidget):
         details = self.section_card(general, "Competition details")
         native = entry.key[0] == "original"
         name = QLineEdit(request.get("name", entry.title))
+        anchored = bool(request.get("classic"))
         name.setMaximumWidth(335)
-        name.setReadOnly(not native and (original or not self.fl27))
+        name.setReadOnly(not native and (original or anchored or not self.fl27))
         name.textEdited.connect(lambda value: self.set_identity("name", value) if native else self.set_field("name", value))
         details.addRow(_("Name"), name)
-        logo = PictureField(entry.logo if native else request.get("logo"), 40, compact=True, project=self.project)
+        logo = PictureField(entry.logo if native or anchored else request.get("logo"), 40, compact=True, project=self.project)
         self.original_logo = logo
-        logo.setEnabled(native or (not original and self.fl27))
+        logo.setEnabled(native or (not original and not anchored and self.fl27))
         logo.changed = lambda: self.set_identity("logo", logo.path) if native else self.set_field("logo", logo.path)
         if native and not logo.path:
             icon = self.items[entry.key].icon(0).pixmap(40, 40)
@@ -1316,13 +1424,16 @@ class DomesticEditor(QWidget):
         details.addRow(_("Logo"), logo)
         identity = request.get("original") or {"cid": entry.cid, "reg": entry.reg}
         mode_form = self.section_card(general, "Format mode")
-        mode_form.addRow(QLabel(_("Advanced format") if request and self.fl27 else _("Original format"),
-                                objectName="cardtitle"))
+        self.format_selector(mode_form, bool(request), bool(original and request) or
+                             anchored and entry.key[0] in LEGACY_TYPES or bool(self.fl27 and entry.can_customize))
+        if anchored:
+            mode_form.addRow(hint(
+                _("The Classic slot, artwork and qualifying references are retained. Restore Classic to edit its identity or build this cup.")
+                if entry.key[0] in LEGACY_TYPES else
+                _("The associated Classic slot is unavailable. Restore it in the league settings, or remove this Advanced plan.")))
+        elif not original:
+            mode_form.addRow(hint(_("This cup has no Classic registration to restore. Changing its implementation would replace its identity.")))
         if original:
-            self.opt_in = QCheckBox(_("Enable advanced format"), checked=bool(request))
-            self.opt_in.setEnabled(bool(request) or self.fl27 and entry.can_customize)
-            self.opt_in.toggled.connect(self.customize)
-            mode_form.addRow(self.opt_in)
             unlocked = (_("Advanced unlocks division selection, configurable rounds, match rules and dates.")
                         if self.fl27 and entry.can_customize else
                         _(FL26) if not self.fl27 else _("Advanced customization is unavailable for this original competition."))
@@ -1477,7 +1588,7 @@ class DomesticEditor(QWidget):
             self.show_regions(settings)
         else:
             general.addRow(hint(_("Group allocation uses the selected division and club order. Knockout pairings use group finish position, then group order. These stages have fixed draw rules.")))
-        self.identity_section(general, entry.code, identity["cid"], identity["reg"])
+        self.identity_section(general, "" if anchored else entry.code, identity["cid"], identity["reg"])
         self.fill_participants()
         self.tabs.currentChanged.connect(self.load_round_tab)
         self.tabs.setCurrentIndex(tab if self.tabs.isTabEnabled(tab) else 0)
@@ -1979,7 +2090,7 @@ class DomesticEditor(QWidget):
             if not entry:
                 message = _("Select a cup to view its competition plan.")
             else:
-                message = (_("Original format") if entry.key[0] == "original" else _("Classic format")) + "\n" + (
+                message = _("Classic format") + "\n" + (
                     _("Original competition · edit its name or logo. Competition and regulation IDs are retained.")
                     if entry.cid else _("Generated competition · edit its name and logo or manage it through the classic cup settings."))
                 if not self.fl27:

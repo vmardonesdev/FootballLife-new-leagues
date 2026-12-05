@@ -188,8 +188,8 @@ def main():
                 show_dialog(window, dialog, args.output, args.imported_artwork)
                 verify_fa_transitions(page, window, args.output, args.imported_artwork)
                 editor.tree.setCurrentItem(editor.items[("original", 56)])
-                if not editor.opt_in.isChecked():
-                    editor.opt_in.setChecked(True)
+                if not editor.opt_in.currentData():
+                    editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
                 editor.mode.choices["flexible"].setChecked(True)
                 editor.tabs.setCurrentIndex(0)
                 for method in ("seeded", "shuffle", "regional"):
@@ -224,15 +224,71 @@ def main():
                 editor.tree.setCurrentItem(classic)
                 editor.tree.scrollToItem(classic)
                 assert not editor.metrics.isVisible() and not editor.diagram_title.isVisible()
-                assert "keeps its existing identity" in " ".join(label.text() for label in editor.right.findChildren(QLabel))
+                assert editor.opt_in.isEnabled() and editor.opt_in.currentData() is False
                 if retained:
                     assert not classic.icon(0).isNull() and not editor.original_logo.view.pixmap().isNull()
                 capture(window, args.output / "classic-cup.png")
                 if retained:
                     verify_artwork_transaction(page, project, folder)
+                    assert project.undo()
+                    QTest.qWait(50)
+                capture_management(window, page, project, args.output)
                 window.close()
                 assert QThreadPool.globalInstance().waitForDone(5000), "Fixture Qt workers did not finish"
                 qa.processEvents()
+
+
+def capture_management(window, page, project, output):
+    editor = page.domestic_section["editor"]
+    key = ("ours", "Fiji Premier League", 0)
+    editor.tree.setCurrentItem(editor.items[key])
+    with patch.object(D, "ask", return_value=True):
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
+    settle(editor)
+    assert editor._active.key == key and editor.opt_in.currentData()
+    capture(window, output / "classic-owner-advanced-planning.png")
+    page.apply_button.click()
+    QTest.qWait(80)
+    editor = page.domestic_section["editor"]
+    league = project.recipe["leagues"][1]
+    league_dialog = builder.LeagueDialog(window, project, league)
+    league_dialog.navigation.setCurrentRow(league_dialog.CUPS)
+    league_dialog.fit()
+    league_dialog.show()
+    capture(window, output / "league-editor-domestic-relationships.png", league_dialog)
+    league_dialog.close()
+    before = league.get("europe")
+    league["europe"] = [[1, 14], [0, 14]]
+    review = D.RemoveCupsDialog(editor)
+    review.selected.add(key)
+    review.show_review()
+    assert review.reviewed and review.reviewed[2], review.effects_note.text()
+    review.show()
+    capture(window, output / "review-automatic-dependency-and-access.png", review)
+    league["cinematics"] = {"cup": "Fixture"}
+    review.show_review()
+    assert not review.confirm.isEnabled()
+    capture(window, output / "review-protected-reference.png", review)
+    league.pop("cinematics")
+    if before is None:
+        league.pop("europe")
+    else:
+        league["europe"] = before
+    review.close()
+    project.recipe["advanced_domestic_cups"] = []
+    countries = project.countries[:18]
+    project.recipe["leagues"] += [dict(name=f"Review League {i + 1}", country=countries[i % len(countries)],
+                                       clubs=12, legs=2, league_cup=True) for i in range(60)]
+    project.changed.emit()
+    QTest.qWait(130)
+    editor = page.domestic_section["editor"]
+    review = D.RemoveCupsDialog(editor)
+    review.select_visible.click()
+    review.show_review()
+    assert len(review.selected) >= 60
+    review.show()
+    capture(window, output / "review-large-removal.png", review)
+    review.close()
 
 
 def show_dialog(window, dialog, output, artwork):
@@ -275,7 +331,7 @@ def verify_fa_transitions(page, window, output, artwork):
             if division.country == "England" and division.cid:
                 cache.images[division.cid] = QPixmap(str(artwork))
     with patch.object(D.league_artwork, "for_game", return_value=cache), patch.object(D, "ask", return_value=True):
-        editor.opt_in.setChecked(True)
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         editor.tabs.setCurrentIndex(1)
         settle(editor)
         assert metric_value(editor, 0) == "44"
@@ -283,8 +339,8 @@ def verify_fa_transitions(page, window, output, artwork):
         capture(window, output / "fa-cup-initial-participants.png")
         if artwork:
             assert all(not logo.pixmap().isNull() for logo in editor.division_logos)
-        editor.opt_in.setChecked(False)
-        editor.opt_in.setChecked(True)
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         editor.tabs.setCurrentIndex(1)
         settle(editor)
         if artwork:
@@ -293,7 +349,7 @@ def verify_fa_transitions(page, window, output, artwork):
                      for i in range(editor.participants.count())]
         assert row_names[0:2] == ["Premier League", "EFL Championship"], row_names
         capture(window, output / "participants-after-restore.png")
-        editor.opt_in.setChecked(False)
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
 
 
 def metric_value(editor, index):

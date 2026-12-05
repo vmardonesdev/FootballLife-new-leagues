@@ -15,7 +15,7 @@ OUR_FIELDS = OWN_CUP_FIELDS
 GAME_FIELDS = ("league_cup", "super_cup", "name", "logo", "super_name", "super_logo")
 
 
-def cup_removal_problem(recipe, key, *, removing=(), leagues=None):
+def cup_removal_problem(recipe, key, *, removing=(), leagues=None, reassigning=False):
     source, host, role = key
     replacement = (recipe.get("club_world_cup") or {}).get("replace")
     if source == "game":
@@ -33,7 +33,7 @@ def cup_removal_problem(recipe, key, *, removing=(), leagues=None):
                 return _("Remove the associated Super Cup first.")
             access = recipe.get("concacaf") or {}
             reference = f"cup:{host}"
-            if (any(isinstance(row, (tuple, list)) and row and str(row[0]) == str(B.CUP_WINNER)
+            if not reassigning and (any(isinstance(row, (tuple, list)) and row and str(row[0]) == str(B.CUP_WINNER)
                     for field in ("europe", "europe_pre") for row in league.get(field) or ())
                     or any(row.get("source") == reference
                            for field in ("champions_access", "regional_access")

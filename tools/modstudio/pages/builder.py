@@ -2114,6 +2114,11 @@ class LeagueDialog(Dialog):
         # Place dynamic schedulers directly in the vertical section stack.
         # Each form only aligns the labels and fields within its own cup.
         self.cup_forms = []
+        self.domestic_links = None
+        if league is not None:
+            from .domestic_links import LeagueDomesticLinks
+            self.domestic_links = LeagueDomesticLinks(self)
+            cups.addWidget(self.domestic_links)
         national = self.add_cup_form(cups)
         self.national_heading = self.heading(national, "National cup")
         self.national_admin = hint(_("The top division manages the national cup. Original game cups are managed by the game."))
@@ -2445,6 +2450,8 @@ class LeagueDialog(Dialog):
         self.stack.setCurrentIndex(index)
         if index == self.PYRAMID:
             self.refresh_pyramid_artwork()
+        elif index == self.CUPS and self.domestic_links:
+            self.domestic_links.refresh()
         self.navigation.setCurrentRow(index)
         self.navigation.currentRowChanged.connect(self.section_changed)
         (self.name if index == self.GENERAL else self.navigation).setFocus()
@@ -2455,6 +2462,8 @@ class LeagueDialog(Dialog):
         self.stack.setCurrentIndex(index)
         if index == self.PYRAMID:
             self.refresh_pyramid_artwork()
+        elif index == self.CUPS and self.domestic_links:
+            self.domestic_links.refresh()
         settings = _settings_of(self.app)
         section = self.SECTIONS[index]
         if settings.get(self.SECTION_SETTING) != section:
@@ -3896,6 +3905,27 @@ class LeagueDialog(Dialog):
                 L["europe_pre"] = marks
             else:
                 L.pop("europe_pre", None)
+        if self.orig is not None:
+            old_name = self.orig["name"]
+            from .cup_editors import cup_removal_problem
+
+            for index, (flag, control) in enumerate((("cup", self.cup), ("supercup", self.supercup),
+                                                     ("league_cup", self.lcup))):
+                if self.orig.get(flag) and not L.get(flag) and cup_removal_problem(
+                        self.project.recipe, ("ours", old_name, index)):
+                    self.invalid(_("Remove this cup in Domestic Cups to review its dependencies and qualification places."),
+                                 control)
+                    return
+            for request in self.project.recipe.get("advanced_domestic_cups", ()):
+                if not isinstance(request, dict):
+                    continue
+                if request.get("classic") != {"source": "ours", "host": old_name}:
+                    continue
+                flag = "cup" if request["kind"] == "national" else "league_cup"
+                if not L.get(flag) or L.get("above") or L.get("exhibition") or L.get("others"):
+                    self.invalid(_("Restore the associated cup to Classic in Domestic Cups before changing its registration."),
+                                 self.cup if flag == "cup" else self.lcup)
+                    return
         self.league = self.orig if self.orig is not None and self.editor_values() == self.initial_values else L
         self.next_league = next_league
         self.accept()

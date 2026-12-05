@@ -111,7 +111,7 @@ class Cups(BuilderPage):
         section = self.tab_sections[self.tabs.currentIndex()]
         if section is self.domestic_section:
             editor = dict.get(section, "editor")
-            if editor is not None and editor.bulk_sources:
+            if editor is not None and (editor.bulk_sources or editor.restoring_classic()):
                 return section
             for legacy in self.sections:
                 if not legacy["dirty"]:
@@ -163,11 +163,12 @@ class Cups(BuilderPage):
         """the International tab (the old Leagues > More > Club World Cup comes here)"""
         self.tabs.setCurrentWidget(self.international_section["body"])
 
-    def show_domestic(self, source=None):
+    def show_domestic(self, source=None, *, competition=None):
         self.tabs.setCurrentWidget(self.domestic_section["body"])
         editor = self.domestic_section["editor"]
-        if editor is not None and source:
-            item = next((item for key, item in editor.items.items() if key[0] == source), None)
+        if editor is not None and (source or competition):
+            item = editor.items.get(competition) if competition else next(
+                (item for key, item in editor.items.items() if key[0] == source), None)
             if item is not None:
                 editor.search.clear()
                 editor.tree.setCurrentItem(item)
@@ -421,6 +422,17 @@ class Cups(BuilderPage):
         if "players" in recipe:
             proposed["players"] = recipe["players"]
         changed = False
+        if any(section is self.domestic_section for section, _title in pending):
+            domestic = self.domestic_section["editor"]
+            if domestic is not None and domestic.bulk_sources:
+                try:
+                    changed |= domestic.prepare_removals(proposed)
+                except CupConflict as exc:
+                    self.message(self.domestic_section, str(exc))
+                    error(parent, _("Domestic"), str(exc))
+                    return False
+                pending = [(section, "Domestic") for section in self.bulk_sections(self.domestic_section)[:-1]
+                           if not any(section is item for item, _title in pending)] + list(pending)
         qualification_changes = {}
         replaced_domestic_cup = None
         for section, title in pending:
@@ -549,7 +561,7 @@ class Cups(BuilderPage):
         recipe = self.project.recipe
         # Only league cup fields can be patched in place. Other editors replace their own top-level fields.
         proposed = dict(recipe, leagues=[dict(league) for league in recipe.get("leagues", ())])
-        changed = False
+        changed = self.domestic_section["editor"].prepare_removals(proposed)
         rebuild = set()
         for section in sections:
             editor = section["editor"]

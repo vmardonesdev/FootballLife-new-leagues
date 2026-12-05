@@ -49,6 +49,15 @@ def rename_in(recipe, old, new):
         for e in L.get("zone_border") or []:
             if isinstance(e, dict) and str(e.get("to", "")).strip() == old:
                 e["to"] = new
+    for cup in recipe.get("advanced_domestic_cups") or []:
+        if not isinstance(cup, dict):
+            continue
+        anchor = cup.get("classic")
+        if isinstance(anchor, dict) and anchor == {"source": "ours", "host": old}:
+            anchor["host"] = new
+        for division in cup.get("divisions") or []:
+            if isinstance(division, dict) and division.get("added") == old:
+                division["added"] = new
     concacaf = recipe.get("concacaf")
     if isinstance(concacaf, dict) and isinstance(concacaf.get("sources"), dict):
         for role, sources in concacaf["sources"].items():
