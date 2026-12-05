@@ -5,6 +5,11 @@ static const uint8_t POC_KINDS[] = {0x33, 0x34, 0x35};
 static const unsigned POC_TIES[] = {4, 2, 1};
 static int poc_date_fault;
 
+static int poc_season(int date)
+{
+  return date < 0 ? -1 : date / 365 - (date % 365 < 182);
+}
+
 static int poc_knockout_profile(void)
 {
   static int profile;
@@ -85,8 +90,8 @@ static int poc_knockout_dates(uint64_t reg, vec_t* vec, uint64_t* result)
   unsigned char* master = get_rec(POC_REG);
   if (!master || *(uint32_t*)(master + 0x80) != POC_CID || *(uint32_t*)(master + 0x84) != 3
       || *(uint16_t*)(master + 0x76) != 0xffff) return 0;
-  int year = *(uint16_t*)(master + 0x2fc);
-  if (year < 2026 || year > 2027 || game_date() / 365 != year) return 0;
+  int year = game_date() / 365;
+  if (year < 2026 || year > 2027 || *(uint16_t*)(master + 0x2fc) != 2026) return 0;
 
   date_t records[sizeof POC_KINDS] = {0};
   unsigned count = 0;
@@ -179,6 +184,48 @@ static unsigned poc_calendar_hits(const poc_native* p, uint32_t id)
   return hits;
 }
 
+static int poc_retire_rounds(const poc_native* p, const unsigned indices[3],
+                             const dk_fixture old[7], unsigned champion)
+{
+  unsigned days[3] = {old[0].day % 365, old[4].day % 365, old[6].day % 365};
+  for (unsigned r = 0; r < 3; ++r) {
+    const unsigned char* day = p->calendar + (size_t)days[r] * lay_day_size();
+    unsigned size = *(const uint16_t*)(day + lay_day_count());
+    if (size > (unsigned)lay_day_ids()) return 0;
+    for (int i = 0; i < lay_day_ids(); ++i)
+      if ((lay_day_id(day, i) == 0xffff) != (i >= (int)size)) return 0;
+    unsigned first = r == 0 ? 0 : r == 1 ? 4 : 6;
+    for (unsigned i = first; i < first + POC_TIES[r]; ++i) {
+      unsigned j = 0;
+      for (; j < size && lay_day_id(day, j) != old[i].match; ++j) {}
+      if (j == size || poc_calendar_hits(p, old[i].match) != 1) return 0;
+    }
+  }
+  uint64_t match_hash = domestic_poc_hash_range(p->matches, p->match_cap, MATCH_STRIDE, 0, 0);
+  for (unsigned r = 0; r < 3; ++r) {
+    unsigned char* day = (unsigned char*)p->calendar + (size_t)days[r] * lay_day_size();
+    uint16_t* size = (uint16_t*)(day + lay_day_count());
+    unsigned first = r == 0 ? 0 : r == 1 ? 4 : 6;
+    unsigned out = 0, count = *size;
+    for (unsigned i = 0; i < count; ++i) {
+      uint32_t id = lay_day_id(day, i);
+      unsigned j = first;
+      while (j < first + POC_TIES[r] && old[j].match != id) ++j;
+      if (j == first + POC_TIES[r]) lay_day_set(day, out++, id);
+    }
+    *size = (uint16_t)out;
+    for (; out < count; ++out) lay_day_set(day, out, 0xffff);
+    unsigned char* row = (unsigned char*)p->rounds + (size_t)indices[r] * RT_REC;
+    for (unsigned i = 0; i < POC_TIES[r]; ++i) memset(ko_slot(row, i), 0xff, 32);
+    *(uint32_t*)(row + 0x204) &= ~0x3ffffffu;
+  }
+  for (unsigned i = 0; i < 7; ++i) if (poc_calendar_hits(p, old[i].match)) return 0;
+  if (domestic_poc_hash_range(p->matches, p->match_cap, MATCH_STRIDE, 0, 0) != match_hash) return 0;
+  logf("DOMESTIC_POC_KO: retired edition 2026, three round counts and seven full-ID calendar links cleared; "
+       "historical matches unchanged, champion %u", champion);
+  return 1;
+}
+
 static const char* poc_knockout_make(const poc_native* p, int now, unsigned r,
                                     unsigned n, uint32_t pairs[4][2])
 {
@@ -205,16 +252,24 @@ static const char* poc_knockout_make(const poc_native* p, int now, unsigned r,
         || (uint16_t)kc_mid(p->matches + (size_t)(i & 0xffff) * MATCH_STRIDE) != 0xffff)
       return "match allocation range or twin";
   unsigned round_index = 0;
-  for (; round_index < RT_N; ++round_index) {
-    const unsigned char* row = p->rounds + (size_t)round_index * RT_REC;
-    if (*(const uint16_t*)row == 0xffff && (*(const uint32_t*)(row + 0x204) >> 26) == 0x37) break;
+  unsigned char* retained = ko_round(POC_REG, kind);
+  if (retained) {
+    uintptr_t offset = (uintptr_t)retained - (uintptr_t)p->rounds;
+    if (offset % RT_REC || offset / RT_REC >= RT_N || ko_slots(retained))
+      return "retained round allocation";
+    round_index = (unsigned)(offset / RT_REC);
+  } else {
+    for (; round_index < RT_N; ++round_index) {
+      const unsigned char* row = p->rounds + (size_t)round_index * RT_REC;
+      if (*(const uint16_t*)row == 0xffff && (*(const uint32_t*)(row + 0x204) >> 26) == 0x37) break;
+    }
   }
-  if (round_index == RT_N || ko_round(POC_REG, kind)) return "round allocation capacity";
+  if (round_index == RT_N) return "round allocation capacity";
 
   uint64_t m_hash = domestic_poc_hash_range(p->matches, p->match_cap, MATCH_STRIDE, first, n);
   uint64_t r_hash = domestic_poc_hash_range(p->rounds, RT_N, RT_REC, round_index, 1);
   uint64_t c_hash = domestic_poc_hash_range(p->calendar, 365, lay_day_size(), day, 1);
-  if (!r) {
+  if (!r && now / 365 == 2026) {
     if (!domestic_empty_master(p->master, POC_REG, POC_CID) || !start_stage(0, POC_REG)
         || get_rec(POC_REG) != p->master || *(uint16_t*)(p->master + 0x2fc) != now / 365
         || rec_count(p->master) || (p->master[0x305] & 1) || ccup_matches(POC_REG))
@@ -255,7 +310,7 @@ static const char* poc_knockout_make(const poc_native* p, int now, unsigned r,
   sched_rebuild("Domestic PoC knockout round");
   dk_fixture rows[4];
   dk_round_key key = {POC_CID, POC_REG, (uint32_t)(now / 365), {.day = date, .kind = kind}, 0};
-  if (!domestic_native_read_bound(key, n, rows)
+  if (!domestic_native_read_bound(key, n, rows, now / 365 == 2027 ? 2026 : 0)
       || domestic_poc_hash_range(p->matches, p->match_cap, MATCH_STRIDE, first, n) != m_hash
       || domestic_poc_hash_range(p->rounds, RT_N, RT_REC, round_index, 1) != r_hash
       || domestic_poc_hash_range(p->calendar, 365, lay_day_size(), day, 1) != c_hash
@@ -275,7 +330,7 @@ static const char* poc_knockout_make(const poc_native* p, int now, unsigned r,
 static const char* poc_knockout_tick(int now)
 {
   static unsigned prior_complete, prior_champion;
-  unsigned year = (unsigned)now / 365;
+  unsigned year = (unsigned)poc_season(now);
   uint32_t packet[] = {
     1, POC_CID, POC_REG, year, 8, 71581,71582,71583,71584,71585,71586,71588,71589,
     4, 1,8, 4,5, 2,7, 3,6, 2, 9,10, 11,12, 1, 13,14
@@ -286,27 +341,53 @@ static const char* poc_knockout_tick(int now)
     return "native layout or eight-club graph";
   unsigned counts[3] = {0}, indices[3];
   unsigned total = 0;
-  int existing = 0;
+  int edition = 0;
+  unsigned seen = 0;
   for (unsigned i = 0; i < RT_N; ++i) {
     unsigned char* row = (unsigned char*)native.rounds + (size_t)i * RT_REC;
     if (*(uint16_t*)row != POC_REG) continue;
     unsigned kind = *(uint32_t*)(row + 0x204) >> 26;
     unsigned r = 0;
     while (r < 3 && POC_KINDS[r] != kind) ++r;
-    if (r == 3 || counts[r] || ko_slots(row) != (int)dk_ties(&cup, r)) return "partial or unknown native round";
+    if (r == 3 || (seen & (1u << r))) return "duplicate or unknown native round";
+    seen |= 1u << r;
+    if (!ko_slots(row) && year == 2027) continue;
+    if (ko_slots(row) != (int)dk_ties(&cup, r)) return "partial native round";
+    const uint32_t* slot = domestic_native_slot(row, POC_REG, kind, 0, POC_TIES[r]);
+    const unsigned char* match = slot ? ko_match(*(const uint16_t*)(slot + 2), POC_REG) : 0;
+    int season = match ? poc_season(ko_mdate(match)) : -1;
+    if ((season != 2026 && season != 2027) || (edition && season != edition))
+      return "mixed or invalid edition round links";
+    edition = season;
     counts[r] = (unsigned)ko_slots(row);
     indices[r] = i;
     total += counts[r];
-    existing = 1;
   }
-  if (total != (unsigned)ccup_matches(POC_REG)) return "orphan match or incomplete round";
+  if (year == 2027 && !edition && now % 365 < 213) return 0;
+  int retiring = year == 2027 && edition == 2026;
+  if (retiring && now % 365 < 213) return 0;
+  unsigned historical = 0, current = 0;
+  for (unsigned i = 0; i < native.match_cap; ++i) {
+    const unsigned char* m = native.matches + (size_t)i * MATCH_STRIDE;
+    uint32_t id = kc_mid(m);
+    if ((uint16_t)id == 0xffff || *(const uint16_t*)(m + 4) != POC_REG) continue;
+    int season = poc_season(ko_mdate(m));
+    if (year == 2027 && season == 2026) {
+      if (!(m[7] & 0x40) || id != i || id < 65536 || ++historical > 7
+          || (!retiring && poc_calendar_hits(&native, id))) return "invalid historical match or stale calendar link";
+    } else if (season == (int)year) ++current;
+    else return "invalid match edition";
+  }
+  if (year == 2027 && historical != 7) return "historical match count";
+  if ((retiring ? historical : current) != total || (retiring && current))
+    return "orphan match or incomplete round";
   unsigned start = *(uint16_t*)(native.master + 0x2fc);
-  /* Wait for the native season transition to remove prior records. Never
-     reuse or clear records while the old edition is still visible. */
-  if (existing && start != year) return now % 365 < 213 ? 0 : "prior edition records survived rollover";
-  if (!existing && now % 365 < 213) return 0;
-  if (!existing && start != 0xffff) return "started master has no matches";
+  if (year == 2027 && (start != 2026 || !(native.master[0x305] & 1))) return "retained master identity";
+  if (year == 2026 && ((!edition && start != 0xffff) || (edition && start != 2026)))
+    return "first-edition start identity";
+  if (retiring) cup.edition = year = 2026;
   int last_date = 0;
+  dk_fixture old[7];
   for (unsigned r = 0; r < 3; ++r) {
     unsigned n = dk_ties(&cup, r);
     uint32_t pairs[4][2];
@@ -316,7 +397,8 @@ static const char* poc_knockout_tick(int now)
     if (!counts[r]) {
       for (unsigned later = r + 1; later < 3; ++later)
         if (counts[later]) return "later round appeared before its feeder";
-      if (r && now <= last_date) return 0;
+      if (retiring) return "incomplete historical bracket";
+      if (now / 365 != (int)year || (r && now <= last_date)) return 0;
       return poc_knockout_make(&native, now, r, n, pairs);
     }
     unsigned char* round = (unsigned char*)native.rounds + (size_t)indices[r] * RT_REC;
@@ -325,7 +407,8 @@ static const char* poc_knockout_tick(int now)
     int date = match ? ko_mdate(match) : -1;
     dk_fixture rows[4];
     dk_round_key key = {POC_CID, POC_REG, year, {.day = date, .kind = POC_KINDS[r]}, 0};
-    if (date / 365 != (int)year || date <= last_date || !domestic_native_read_bound(key, n, rows))
+    if (poc_season(date) != (int)year || date <= last_date
+        || !domestic_native_read_bound(key, n, rows, year == 2027 ? 2026 : 0))
       return "inconsistent saved fixture dates or links";
     last_date = date;
     unsigned played = 0;
@@ -337,8 +420,10 @@ static const char* poc_knockout_tick(int now)
           return "winner does not belong to its tie";
         ++played;
       }
+      if (retiring) old[cup.end[r] + i] = rows[i];
     }
     if (played != n) {
+      if (retiring) return "unplayed historical bracket";
       for (unsigned later = r + 1; later < 3; ++later)
         if (counts[later]) return "later round appeared before results";
       if (now > date + 1) return "scheduled round still pending after its day";
@@ -350,6 +435,10 @@ static const char* poc_knockout_tick(int now)
     }
   }
   unsigned champion = dk_champion(&cup);
+  if (retiring) {
+    if (!champion || !poc_retire_rounds(&native, indices, old, champion)) return "stale round or calendar retirement";
+    return poc_knockout_tick(now);
+  }
   if (champion && (prior_champion != champion || prior_complete != 3)) {
     prior_complete = 3;
     prior_champion = champion;

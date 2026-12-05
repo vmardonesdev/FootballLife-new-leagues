@@ -22030,7 +22030,7 @@ static const uint32_t* domestic_native_slot(unsigned char* round, uint16_t reg, 
   return found;
 }
 
-static int domestic_native_read_bound(dk_round_key key, unsigned n, dk_fixture* out)
+static int domestic_native_read_bound(dk_round_key key, unsigned n, dk_fixture* out, int historical_year)
 {
   if (key.round.rules || key.round.second_day) return 0; /* live rules/second-leg readback are still gated */
   if (!n || n > DK_MAX_ROUND_TIES) return 0;
@@ -22079,6 +22079,8 @@ static int domestic_native_read_bound(dk_round_key key, unsigned n, dk_fixture* 
     const unsigned char* match = table + (size_t)i * MATCH_STRIDE;
     if (kc_mid(match) == 0xffff || *(const uint16_t*)(match + 4) != key.reg || match[6] != key.round.kind)
       continue;
+    if (historical_year && (match[7] & 0x40) && ko_mdate(match) / 365 == historical_year)
+      continue;
     unsigned j = 0;
     while (j < n && linked[j] != match) j++;
     if (j == n) return 0;         /* an orphan or an extra fixture is not an absent tie */
@@ -22090,7 +22092,7 @@ static int domestic_native_read_bound(dk_round_key key, unsigned n, dk_fixture* 
 static int domestic_native_read(void* ctx, dk_round_key key, unsigned n, dk_fixture* out)
 {
   (void)ctx;
-  return domestic_native_record(key) && domestic_native_read_bound(key, n, out);
+  return domestic_native_record(key) && domestic_native_read_bound(key, n, out, 0);
 }
 
 static void domestic_native_create(void* ctx, dk_round_key key, unsigned n, unsigned index,

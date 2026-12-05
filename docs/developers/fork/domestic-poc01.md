@@ -218,6 +218,24 @@ Rollover readback is `out/domestic-poc-lab/knockout-2027-rollover-stop.json`. Li
 
 **Progression telemetry.** Turn 7 contained the confirmed Competition Info result and four operator checkpoints for the simulated quarter-final, separate final save, completed-slot reload with manual replay, and Mode B rollover. The DevKit reporter can reconcile usage and duration after turn closure. The reporter returned unavailable usage for the interrupted turn 6.
 
+### 2027 rollover and opening reload
+
+The lab-only rollover follows [the pinned `kc_season_of`, `kc_fresh`, `kc_ties` and `kc_new_edition`](https://github.com/Matozanato/FootballLife-new-leagues/blob/9ba3304b6df6f5e7be38db83981464b465bf4d3c/tools/native/fl26swiss.c#L7457). The fixture date and the reference's season boundary identify the edition. The probe reconstructs all seven prior ties and the champion before clearing the three stale slot lists and resetting the counts. It retains the native master and round kinds. Because this lab's global calendar retained the old links, retirement removes exactly the seven verified full match IDs from their checked date buckets. Other entries keep their order. All match records are fingerprinted across retirement, and legacy 16-bit tie words are resolved through the expanded-ID lookup.
+
+From completed slot 2, Mode B reached its August 8, 2027 target. The live probe preserved 2026 champion 71586 and all seven historical match IDs, dates, participants and results, and removed their seven stale calendar links. It reused quarter-final row 693, verified free match capacity and low-word alias safety, and created matches 71356–71359 for August 10, each appearing exactly once in the global calendar. Controller 0 linked match 71356 to regulation 255, quarter-final kind `0x33` and single-leg kind 2. The loaded master still reports its native start field as 2026; the dated links identify the current edition.
+
+Saving the opening to slot 3 and returning to the title screen before reloading it preserved all eleven match records, current slot links, results, and calendar placement. The runner recovered four pending 2027 ties in place. The native save format normalized unused high bits in the tie keys and unset feeder words; the recognized tie indices and feeder sentinels stayed equivalent. The slot-3 file and journal were copied and verified.
+
+Opening and reload evidence is in `out/domestic-poc-lab/knockout-2027-rollover-first.json` and `out/domestic-poc-lab/knockout-2027-opening-reloaded.json`.
+
+After replaying the August 10 quarter-finals from slot 3, the runner used winners 71589, 71585, 71588 and 71583 to create semi-finals 71495 and 71496 on August 25. Both appeared once in the calendar. Independent readback matched all seven 2026 results and verified that none of their old calendar links returned. The 2027 results and fixtures are in `out/domestic-poc-lab/knockout-2027-quarter-final-results.json`; the trace is in `out/advanced-knockout-rollover/rollover-sider.log`.
+
+Both lab processes were closed without saving the later results. Slots 1, 2 and 3 matched their verified hashes, the slot-3 opening journal was verified, and the baseline registration-only module, manifest and lab configuration were restored. The next live checkpoint is the 2027 semi-finals. No 2027 final or champion was tested.
+
+**Deferred presentation issue.** The reported completed Competition Info bracket shows only the final. The rollover test verified the prior quarter-final and semi-final results directly in native history even after their stale slots were reused. Full historical bracket presentation is tracked separately from the native rollover.
+
+**Task telemetry.** DevKit v0.3.0, rollout `rollout-2026-12-05T17-35-23-01a247eb-28c2-7491-84c2-c66264d758e3.jsonl`, turn 8 started at `2026-12-05T22:12:09.719Z`, GPT-6.2 Sol / medium. The operator handled the Mode B transition, opening-slot save/reload, and quarter-final progression. Use the DevKit reporter for reconciled duration and usage after closure.
+
 ### Previously planned experiment sequence
 
 The original loader still intentionally rejects staged ownership to prevent Advanced writes without an execution contract. The matched on-disk `DAYCHK` bytes and actual install trace identify `daychk_handler` after the engine's day callback as the candidate for serialized game-thread execution. The Lua file-open tick is unsuitable as the primary trigger because native notes show it can miss days under Fast Forward. A later experimental caller should log and check thread identity, timeline and edition, and re-run recovery before creating anything after a reload. Bind only the exact new regulation in a lab-specific binary, with a separate experimental SteamID. The installed day hook verifies the entry point on this build. It does not prove Advanced registration or safe writes.
