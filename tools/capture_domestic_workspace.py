@@ -99,7 +99,7 @@ def main():
                 editor.tree.setCurrentItem(editor.items[("original", 56)])
                 editor.tree.scrollToItem(editor.items[("original", 56)])
                 settle(editor)
-                assert "Verified offline" in editor.summary.text(), editor.summary.text()
+                assert "Valid offline plan" in editor.validation_status.text(), editor.summary.text()
                 for index in range(editor.tabs.count()):
                     editor.tabs.setCurrentIndex(index)
                     assert editor.overview.isVisible() and editor.search.isVisible()
@@ -114,7 +114,14 @@ def main():
                 capture(window, args.output / "setup-format-and-draw.png")
                 editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
                 capture(window, args.output / "diagram-flexible.png")
-                legs = editor.round_controls[0][0]
+                editor.default_rules.legs.setCurrentIndex(editor.default_rules.legs.findData(2))
+                editor.apply_defaults.click()
+                capture(window, args.output / "automatic-checking-and-default-rules.png")
+                settle(editor)
+                capture(window, args.output / "bulk-two-legged-verified.png")
+                editor.reset_rounds()
+                settle(editor)
+                legs = editor.round_controls[0][0].legs
                 legs.setCurrentIndex(legs.findData(2))
                 settle(editor)
                 capture(window, args.output / "rounds-two-legs.png")
@@ -146,7 +153,7 @@ def main():
                         editor.select(editor.tree.currentItem(), force=True)
                     editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
                     settle(editor)
-                    assert "Verified offline" in editor.summary.text(), editor.summary.text()
+                    assert "Valid offline plan" in editor.validation_status.text(), editor.summary.text()
                     capture(window, args.output / f"diagram-{mode}.png")
                     if mode == "staggered":
                         editor.tabs.setCurrentIndex(1)
@@ -171,7 +178,7 @@ def main():
                 editor.group_boxes["size"].setValue(4)
                 settle(editor)
                 dialog = D.AddCupDialog(editor, editor.creation_catalog())
-                show_dialog(window, dialog, args.output)
+                show_dialog(window, dialog, args.output, args.imported_artwork)
                 verify_fa_transitions(page, window, args.output, args.imported_artwork)
                 page.discard_section(page.domestic_section)
                 editor = page.domestic_section["editor"]
@@ -190,12 +197,23 @@ def main():
                 qa.processEvents()
 
 
-def show_dialog(window, dialog, output):
+def show_dialog(window, dialog, output, artwork):
     assert dialog.country.currentData() == "Chile"
     assert not dialog.type_options["national"].isEnabled()
     dialog.show()
     dialog.raise_()
+    if artwork:
+        art = QPixmap(str(artwork))
+        cache = D.league_artwork.LeagueArtwork()
+        cache.images.update({division.cid: art for division in dialog.host_divisions if division and division.cid})
+        with patch.object(D.league_artwork, "for_game", return_value=cache):
+            dialog.refresh_host_artwork()
+            assert not dialog.host.itemIcon(0).isNull() and not dialog.host.itemIcon(1).isNull()
     capture(window, output / "add-cup.png", dialog)
+    dialog.host.showPopup()
+    capture(window, output / "associated-division-popup.png", dialog,
+            popup=dialog.host.view().window(), anchor=dialog.host)
+    dialog.host.hidePopup()
     assert dialog.format_mode.count() == 2
     dialog.format_mode.setCurrentIndex(dialog.format_mode.findData("legacy:league"))
     capture(window, output / "add-cup-classic-route.png", dialog)

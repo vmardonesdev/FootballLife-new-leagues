@@ -10,7 +10,7 @@ from ..editor_containers import SectionTabs
 from ..project import is_27
 from ..ui import error, hint
 from .builder import BuilderPage, PictureField
-from .cup_editors import GameCupsEditor, OurCupsEditor, CupConflict
+from .cup_editors import CupEditor, GameCupsEditor, OurCupsEditor, CupConflict
 from .domestic import DomesticEditor
 from .continental import ContinentalEditor
 from .international import InternationalEditor
@@ -47,6 +47,8 @@ class Cups(BuilderPage):
         self.more_button = self.more([("Competition names", lambda: app.page("NewLeagues").competition_names()),
                    ("Competition IDs", lambda: app.page("NewLeagues").competition_ids()),
                    ("Trophies", lambda: app.open_page("Trophies"))])
+        self.recheck_plan = QAction(_("Recheck Plan"), self)
+        self.recheck_plan.triggered.connect(self.recheck_domestic_plan)
         self.remove_cup = QAction(_("Remove Cup"), self)
         self.remove_cup.triggered.connect(self.remove_domestic_cup)
         # Keep the shared theme's original action dimensions and the 8px
@@ -109,6 +111,14 @@ class Cups(BuilderPage):
         section = self.tab_sections[self.tabs.currentIndex()]
         if section is self.domestic_section:
             editor = dict.get(section, "editor")
+            for legacy in self.sections:
+                if not legacy["dirty"]:
+                    continue
+                mounted = dict.get(legacy, "editor")
+                draft = legacy["owed"][1] if legacy["owed"] else None
+                if ((mounted and mounted.has_removals())
+                        or (draft and CupEditor.removed_flags(draft["state"], draft["initial"]))):
+                    return legacy
             if editor is not None and editor.active_legacy is not None:
                 return editor.active_legacy
         return section
@@ -124,11 +134,21 @@ class Cups(BuilderPage):
         self.add_cup.setVisible(domestic)
         self.add_cup.setEnabled(bool(editor and editor.can_add))
         menu = self.more_button.menu()
+        if editor and editor._active and editor.fl27 and editor.project.base and editor._active.code in editor.requests:
+            if self.recheck_plan not in menu.actions():
+                menu.addAction(self.recheck_plan)
+        else:
+            menu.removeAction(self.recheck_plan)
         if editor and editor.removable():
             if self.remove_cup not in menu.actions():
                 menu.addAction(self.remove_cup)
         else:
             menu.removeAction(self.remove_cup)
+
+    def recheck_domestic_plan(self):
+        editor = dict.get(self.domestic_section, "editor")
+        if editor is not None:
+            editor.check_plan()
 
     def add_domestic_cup(self):
         editor = self.domestic_section["editor"]

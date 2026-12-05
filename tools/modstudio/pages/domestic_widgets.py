@@ -1,6 +1,8 @@
 """Controls and planner presentation for the Domestic workspace."""
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSize, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QIcon
+from shiboken6 import isValid
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialogButtonBox, QFormLayout, QGridLayout,
                                QFrame, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QSpinBox, QStyle, QToolButton,
                                QVBoxLayout, QWidget)
@@ -9,7 +11,7 @@ from ..country_picker import CountryChoice, CountryPicker
 from ..i18n import _
 from ..month_day import MonthDayEdit, YEAR_START
 from ..pickers import country_text, search_text
-from .. import theme
+from .. import league_artwork, theme
 from ..ui import card, hint
 from .builder import Dialog, PictureField
 from domestic_groups import MAX_GROUP_ENTRANTS
@@ -174,6 +176,75 @@ class CupDate(QWidget):
             self.edit.setToolTip(_("Estimated date · %s") % date
                                  if date else _("Automatic date"))
 
+class RoundRuleEditor(QWidget):
+    changed = Signal()
+
+    def __init__(self, rule):
+        super().__init__()
+        self.legs = choice(((1, _("Single leg")), (2, _("Two legs"))), rule["legs"])
+        self.venue = choice((("home_away", _("First team hosts")), ("away_home", _("Second team hosts")),
+                             ("neutral", _("Neutral venue"))), rule["venue"])
+        self.venue.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.method = choice((("extra", _("Extra time & penalties")), ("direct", _("Direct penalties"))), "extra")
+        if not rule["penalties"]:
+            label = _("Unsupported: extra time only") if rule["extra_time"] else _("Unsupported: no tie-break")
+            self.method.addItem(label, "unsupported")
+            self.method.model().item(self.method.count() - 1).setEnabled(False)
+        self.venue_label = QLabel()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(5)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(3)
+        for column, (title, control) in enumerate(((QLabel(_("Match format")), self.legs), (self.venue_label, self.venue),
+                                                  (QLabel(_("Tie-break method")), self.method))):
+            title.setBuddy(control)
+            grid.addWidget(title, 0, column)
+            grid.addWidget(control, 1, column)
+        grid.setColumnStretch(3, 1)
+        outer.addLayout(grid)
+        self.help = hint("")
+        outer.addWidget(self.help)
+        self.set_rule(rule)
+        for control in (self.legs, self.venue, self.method):
+            control.currentIndexChanged.connect(self.updated)
+
+    def set_rule(self, rule):
+        self.previous_extra = rule["extra_time"]
+        method = ("extra" if rule["extra_time"] else "direct") if rule["penalties"] else "unsupported"
+        with QSignalBlocker(self):
+            self.legs.setCurrentIndex(self.legs.findData(rule["legs"]))
+            self.venue.setCurrentIndex(self.venue.findData(rule["venue"]))
+            self.method.setCurrentIndex(self.method.findData(method))
+            self.updated()
+
+    def rule(self):
+        method = self.method.currentData()
+        return {"legs": self.legs.currentData(), "venue": self.venue.currentData(),
+                "extra_time": self.previous_extra if method == "unsupported" else method == "extra",
+                "penalties": method != "unsupported"}
+
+    def updated(self, *_args):
+        two = self.legs.currentData() == 2
+        self.venue_label.setText(_("Home-leg order") if two else _("Match venue"))
+        self.venue.setItemText(0, _("First team hosts leg 1") if two else _("First team hosts"))
+        self.venue.setItemText(1, _("Second team hosts leg 1") if two else _("Second team hosts"))
+        if self.venue.currentData() == "neutral":
+            order = _("Both legs use neutral venues.") if two else _("The match uses a neutral venue.")
+        elif self.venue.currentData() == "home_away":
+            order = _("First team hosts leg 1. Second team hosts the return.") if two else _("First team in the pairing hosts.")
+        else:
+            order = _("Second team hosts leg 1. First team hosts the return.") if two else _("Second team in the pairing hosts.")
+        tied = _("If aggregate scores are level after the return leg") if two else _("If the match is drawn after regulation")
+        method = self.method.currentData()
+        resolution = (_("Choose a supported tie-break method to fix the saved rules.") if method == "unsupported" else
+                      _("%s, %s.") % (tied, _("play extra time, then use penalties if still level") if method == "extra"
+                                      else _("go straight to penalties")))
+        self.help.setText(f"{order} {resolution}")
+        self.changed.emit()
+
+
 def facts_grid(titles, columns=2):
     panel = QWidget()
     grid = QGridLayout(panel)
@@ -204,12 +275,17 @@ class AddCupDialog(Dialog):
         title = QLabel(_("Add Cup"))
         title.setObjectName("section")
         self.v.insertWidget(0, title)
-        self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        details = self.section("Competition details")
+        self.name = QLineEdit()
+        details.addRow(_("Name"), self.name)
+        self.logo = PictureField(None, 40, compact=True, project=editor.project)
+        details.addRow(_("Optional logo"), self.logo)
+        self.setup_form = self.section("Competition setup")
         self.country = CountryPicker(_("Country"), editor.project)
         self.country.set_countries([CountryChoice(name, _(name), name, aliases=country_text(name))
                                     for name in catalog],
                                    editor._active.country if editor._active else None)
-        self.form.addRow(_("Country"), self.country)
+        self.setup_form.addRow(_("Country"), self.country)
         self.types = QButtonGroup(self)
         self.type_options = {}
         self.type_notes = {}
@@ -224,25 +300,14 @@ class AddCupDialog(Dialog):
             layout.addWidget(note)
             self.types.addButton(button)
             self.type_options[kind], self.type_notes[kind] = button, note
-            self.form.addRow(panel)
+            self.setup_form.addRow(panel)
         self.format_mode = QComboBox()
-        self.form.addRow(_("Format mode"), self.format_mode)
-        self.format_help = hint("")
-        self.format_help.setWordWrap(True)
-        self.form.addRow(self.format_help)
-        panel = QFrame(objectName="card")
-        self.details = QFormLayout(panel)
-        self.details.setContentsMargins(10, 6, 10, 7)
-        self.details.setVerticalSpacing(6)
-        self.details.addRow(QLabel(_("Competition details"), objectName="section"))
-        self.name = QLineEdit()
-        self.details.addRow(_("Name"), self.name)
-        self.logo = PictureField(None, 40, compact=True, project=editor.project)
-        self.details.addRow(_("Optional logo"), self.logo)
-        self.host = QComboBox()
+        self.setup_form.addRow(_("Format mode"), self.format_mode)
+        self.host = QComboBox(iconSize=QSize(20, 20))
         bound_popup(self.host)
-        self.details.addRow(_("Division"), self.host)
-        self.form.addRow(panel)
+        self.setup_form.addRow(_("Associated division"), self.host)
+        self.format_help = hint("")
+        self.setup_form.addRow(self.format_help)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.buttons.button(QDialogButtonBox.Ok).setText(_("Add Cup"))
         self.buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
@@ -257,6 +322,16 @@ class AddCupDialog(Dialog):
         self.fill_types()
         self.fit()
         self.setMinimumWidth(520)
+
+    def section(self, title):
+        panel = QFrame(objectName="card")
+        form = QFormLayout(panel)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        form.setContentsMargins(10, 6, 10, 8)
+        form.setVerticalSpacing(5)
+        form.addRow(QLabel(_(title), objectName="section"))
+        self.form.addRow(panel)
+        return form
 
     def fill_types(self, *_args):
         self.options = self.catalog.get(self.country.currentData(), {})
@@ -284,7 +359,7 @@ class AddCupDialog(Dialog):
             for family, title in (("advanced", "Advanced format"), ("legacy", "Classic format")):
                 if f"{family}:{kind}" in self.options:
                     self.format_mode.addItem(_(title), f"{family}:{kind}")
-        self.form.setRowVisible(self.format_mode, self.format_mode.count() > 1)
+        self.setup_form.setRowVisible(self.format_mode, self.format_mode.count() > 1)
         self.fill_hosts()
 
     def fill_hosts(self, *_args):
@@ -293,24 +368,57 @@ class AddCupDialog(Dialog):
             _("Advanced · Customize participants, rounds, groups, rules and scheduling. Football Life 2027 only. Planning only; Build is disabled.")
             if self.route.startswith("advanced:") else
             _("Classic · Uses the existing cup system and its supported restrictions.") if self.route else "")
-        self.host.clear()
-        hosts = self.options.get(self.route, ())
-        if self.route.startswith("advanced:"):
-            ranks = {d.source: self.editor.division_rank(d) for d in self.editor.divisions}
-            hosts = sorted(hosts, key=lambda item: ranks[item[0]])
-        else:
-            hosts = sorted(hosts, key=lambda item: search_text(item[1]))
-        for key, label in hosts:
-            self.host.addItem(label, key)
-        self.details.setRowVisible(self.host, not self.route.startswith("advanced:national") and self.host.count() > 1)
+        divisions = {division.source: division for division in self.editor.divisions}
+        hosts = []
+        for key, label in self.options.get(self.route, ()):
+            source = key if self.route.startswith("advanced:") else ("original" if key[0] == "game" else "added", key[1])
+            hosts.append((key, label, divisions.get(source)))
+        hosts.sort(key=lambda item: self.editor.division_rank(item[2]) if item[2] else
+                   (float("inf"), search_text(item[1]), "", str(item[0])))
+        self.host_divisions = [division for _key, _label, division in hosts]
+        with QSignalBlocker(self.host):
+            self.host.clear()
+            for key, label, division in hosts:
+                details = []
+                if division and division.tier:
+                    details.append(_("D%d") % division.tier)
+                if division and division.clubs:
+                    details.append(_("%d clubs") % division.clubs)
+                self.host.addItem(" · ".join([label, *details]), key)
+        show_host = not self.route.startswith("advanced:national") and self.host.count() > 1
+        self.setup_form.setRowVisible(self.host, show_host)
+        self.refresh_host_artwork()
+        if show_host:
+            self.host.setToolTip(
+                _("Sets the associated division and initial selection. Advanced participants can be changed separately.")
+                if self.route.startswith("advanced:") else _("This division anchors the Classic cup in Builder."))
+            if self.route.startswith("advanced:"):
+                self.format_help.setText(self.format_help.text() + " " +
+                                         _("The associated division sets the initial selection. Edit participants separately."))
+            game = getattr(self.editor.project.app, "game", None)
+            stock = league_artwork.for_game(game)
+            if stock:
+                stock.request(game, {division.cid for division in self.host_divisions if division and division.cid},
+                              self, self.refresh_host_artwork)
         self.refresh_name()
+
+    def refresh_host_artwork(self):
+        if not isValid(self):
+            return
+        game = getattr(self.editor.project.app, "game", None)
+        stock = league_artwork.for_game(game)
+        for index, division in enumerate(self.host_divisions):
+            if division:
+                art = self.editor.artwork(division.logo, division.cid, 20, stock, then=self.refresh_host_artwork)
+                self.host.setItemIcon(index, QIcon(art) if art is not None else QIcon())
 
     def refresh_name(self, *_args):
         host = self.host.currentData()
         default = ""
         if host:
             family, kind = self.route.split(":")
-            default = (self.editor.legacy_name(tuple(host)) if family == "legacy" else
+            default = (next((cup.title for cup in self.editor._legacy if cup.key == tuple(host)),
+                            self.editor.legacy_name(tuple(host))) if family == "legacy" else
                        _("%s %s") % (self.country.currentText(), _("Cup" if kind == "national" else "League Cup")))
         self.name.setPlaceholderText(default)
         self.buttons.button(QDialogButtonBox.Ok).setEnabled(host is not None and bool(self.name.text().strip() or self.name.placeholderText()))

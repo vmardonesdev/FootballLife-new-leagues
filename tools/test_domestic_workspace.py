@@ -6,12 +6,14 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from time import perf_counter
 from contextlib import ExitStack
 from threading import Event
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QThreadPool
 from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialogButtonBox, QLabel, QLineEdit
 
 from test_cups_page import App, B, Cups, activate_cups, ok, qa, recipe
@@ -134,8 +136,9 @@ def run():
         editor._timer.stop()
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         editor.opt_in.setChecked(True)
-        ok("manual check lives beside status in the overview", editor.overview.isAncestorOf(editor.check)
-           and not editor.tabs.isAncestorOf(editor.check))
+        ok("validation status lives in the overview and checking starts automatically",
+           editor.overview.isAncestorOf(editor.validation_status)
+           and not hasattr(editor, "check") and editor._timer.isActive())
         ok("original can be opted in without being deletable or changing its identity",
            page.remove_cup not in page.more_button.menu().actions()
            and editor.requests[ORIGINAL.code]["original"] == {"cid": 56, "reg": 68})
@@ -161,7 +164,7 @@ def run():
            editor.round_controls[0][-2].day() is None
            and editor.round_controls[0][-2].edit.specialValueText() != "Automatic")
         ok("single-leg returns have no date editor and show Not applicable",
-           editor.round_controls[0][5] is None and editor.date_rows.cellWidget(0, 2).currentWidget().text() == "Not applicable"
+           editor.round_controls[0][2] is None and editor.date_rows.cellWidget(0, 2).currentWidget().text() == "Not applicable"
            and editor.date_rows.isColumnHidden(2))
         editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("regional"))
         complete(editor, queued)
@@ -253,9 +256,10 @@ def run():
         editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("shuffle"))
         editor.seed.setValue(42)
         editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
-        legs, venue, _extra, _pens, first, second = editor.round_controls[0]
+        rule_editor, first, second = editor.round_controls[0]
+        legs, venue = rule_editor.legs, rule_editor.venue
         legs.setCurrentIndex(legs.findData(2))
-        second = editor.round_controls[0][5]
+        second = editor.round_controls[0][2]
         venue.setCurrentIndex(venue.findData("neutral"))
         ok("automatic dates disable individual reset actions", not first.reset.isEnabled() and not second.reset.isEnabled())
         first.edit.setDate(D.CupDate.year.addDays(8))
@@ -263,7 +267,7 @@ def run():
         complete(editor, queued)
         ok("rules, draw and manual dates reach planner validation", "preceding rounds or legs" in editor.summary.text()
            and editor.requests[added]["draw"]["seed"] == 42)
-        editor.round_controls[0][5].edit.setDate(D.CupDate.year.addDays(11))
+        editor.round_controls[0][2].edit.setDate(D.CupDate.year.addDays(11))
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         ok("switching competition and tabs preserves drafts", editor.requests[ORIGINAL.code]["group_stage"]["legs"] == 2
            and added in editor.requests)
@@ -389,7 +393,7 @@ def transitions():
         editor.set_field("divisions", [{"original": 67}])
         complete(editor, queued)
         editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
-        legs = editor.round_controls[0][0]
+        legs = editor.round_controls[0][0].legs
         legs.setCurrentIndex(legs.findData(2))
         editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
         first, second = editor.round_controls[0][-2:]
@@ -405,7 +409,7 @@ def transitions():
            and not editor.date_rows.isColumnHidden(2)
            and "Conflict" in editor.date_rows.cellWidget(0, 2).currentWidget().text()
            and "Saved date conflict" in editor.date_rows.cellWidget(0, 2).currentWidget().toolTip())
-        legs = editor.round_controls[0][0]
+        legs = editor.round_controls[0][0].legs
         legs.setCurrentIndex(legs.findData(2))
         rules = deepcopy(editor.requests[ORIGINAL.code]["round_rules"])
         editor.reset_dates()
@@ -420,6 +424,172 @@ def transitions():
         done(work(None))
         ok("retiring the editor drops a running result and prevents a replacement check",
            not editor._checking and not editor._timer.isActive() and not editor._plans)
+        page.close()
+
+
+def removal_and_picker():
+    key = ("game", 1, 0)
+    top = replace(TOP, source=("original", 1), cid=55, tier=1)
+    lower = replace(LOWER, cid=370, tier=2)
+    icon = QPixmap(20, 20)
+    icon.fill()
+    with patch.object(D, "domestic_catalog", return_value=([lower, top], [ORIGINAL], {1: "Chile"})), \
+            patch.object(D.B, "game_tops", return_value=[(1, "Game Top", False)]), \
+            patch.object(D, "is_27", return_value=True):
+        app, page, editor = controls(True)
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        ok("protected originals offer no Remove Cup button", not editor.removable())
+        editor.tree.setCurrentItem(editor.items[key])
+        before = deepcopy(app.project.recipe)
+        with patch.object(D, "ask", return_value=False):
+            page.remove_cup.trigger()
+        ok("cancelling removal leaves the draft and recipe intact", key in editor.items and app.project.recipe == before)
+        with patch.object(D, "ask", return_value=True):
+            page.remove_cup.trigger()
+        ok("removing a saved Classic cup removes its leaf immediately and stages the change",
+           key not in editor.items and app.project.recipe == before and page.apply_button.isEnabled())
+        page.discard_button.click()
+        qa.processEvents()
+        ok("discard restores the removed cup", key in editor.items and app.project.recipe == before)
+        editor.tree.setCurrentItem(editor.items[key])
+        with patch.object(D, "ask", return_value=True):
+            page.remove_cup.trigger()
+        page.apply_button.click()
+        qa.processEvents()
+        saved = app.project.recipe["game_cups"][0]
+        ok("Apply keeps a compatible disabled Classic record with its original metadata",
+           saved == dict(before["game_cups"][0], league_cup=False)
+           and app.project.recipe["game_cups"][1] == before["game_cups"][1])
+        assert app.project.undo() and app.project.recipe["game_cups"] == before["game_cups"]
+        QTest.qWait(35)
+        editor = page.domestic_section["editor"]
+        ok("Undo restores the removed Classic cup", key in editor.items)
+        assert app.project.redo()
+        QTest.qWait(35)
+        editor = page.domestic_section["editor"]
+        ok("Redo restores the disabled state and Add Cup offers the same association",
+           key not in editor.items and any(host == key for host, _ in editor.creation_catalog()["Chile"]["legacy:league"]))
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        with patch.object(D.DomesticEditor, "artwork", return_value=icon):
+            dialog = D.AddCupDialog(editor, editor.creation_catalog())
+            dialog.type_options["league"].click()
+            ok("associated divisions are ordered by sporting tier with logos and club counts",
+               dialog.host.itemData(0) == top.source and dialog.host.itemData(1) == lower.source
+               and dialog.host.itemText(0).endswith("D1 · 16 clubs")
+               and dialog.host.itemText(1).endswith("D2 · 12 clubs")
+               and not dialog.host.itemIcon(0).isNull() and not dialog.host.itemIcon(1).isNull()
+               and dialog.host.maxVisibleItems() == 7)
+            dialog.name.setText("Manual competition name")
+            dialog.host.setCurrentIndex(1)
+            dialog.format_mode.setCurrentIndex(dialog.format_mode.findData("legacy:league"))
+            dialog.country.setCurrentText("Test")
+            ok("changing association, route and country preserves manually entered names",
+               dialog.name.text() == "Manual competition name")
+            dialog.close()
+        editor.create_legacy(key, "Legacy Cup")
+        ok("re-added Classic cup returns with the same source key", editor._active.key == key)
+        page.discard_button.click()
+        qa.processEvents()
+        alpha = app.project.recipe["leagues"][0]
+        alpha.pop("supercup")
+        alpha["europe"] = [[0, 2]]
+        app.project.touch()
+        qa.processEvents()
+        editor.tree.setCurrentItem(editor.items[("ours", "Alpha", 0)])
+        with patch.object(D, "error") as blocked:
+            page.remove_cup.trigger()
+        ok("National Cup Winner allocation blocks removal and keeps the cup and qualification",
+           blocked.called and "Continental Qualification" in blocked.call_args.args[-1]
+           and alpha["cup"] and alpha["europe"] == [[0, 2]])
+        alpha.pop("europe")
+        with patch.object(D, "ask", return_value=True):
+            page.remove_cup.trigger()
+        alpha["europe"] = [[0, 2]]
+        page.apply_button.click()
+        ok("Apply rechecks dependencies added after staging a removal",
+           alpha["cup"] and alpha["europe"] == [[0, 2]]
+           and "Continental Qualification" in page.sections[1]["message"].text())
+        page.close()
+
+
+def bulk_round_rules():
+    queued = []
+    league = replace(TOP, clubs=116)
+    def large_preview(draft, base, _check):
+        from domestic_knockout import plan_knockout
+        return {request["code"]: dict(request, participant_count=116, knockout=plan_knockout(116))
+                for request in draft["advanced_domestic_cups"]}
+    with patch.object(D, "domestic_catalog", return_value=([league], [ORIGINAL], {67: "Chile"})), \
+            patch.object(D, "is_27", return_value=True), \
+            patch.object(D, "run_job", side_effect=lambda fn, done, failed: queued.append((fn, done))), \
+            patch.object(D, "competition_preview", side_effect=large_preview) as build:
+        app, page, editor = controls(True)
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        editor.opt_in.setChecked(True)
+        ok("edited plan automatically enters checking state before the worker runs",
+           editor.validation_status.text() == "Checking plan" and editor._timer.isActive())
+        QTest.qWait(550)
+        fn, done = queued.pop(0)
+        done(fn(None))
+        ok("timer validates the plan without invoking a manual action",
+           editor.validation_status.text() == "Valid offline plan" and page.recheck_plan in page.more_button.menu().actions())
+        editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
+        prior_controls = editor.round_controls
+        rules = editor.default_rules
+        rules.legs.setCurrentIndex(rules.legs.findData(2))
+        rules.venue.setCurrentIndex(rules.venue.findData("neutral"))
+        rules.method.setCurrentIndex(rules.method.findData("direct"))
+        version = editor._version
+        start = perf_counter()
+        editor.apply_defaults.click()
+        print(f"116-club bulk handler: {(perf_counter() - start) * 1000:.2f} ms")
+        ok("bulk edit changes all seven rounds in one draft revision",
+           editor._version == version + 1 and editor.round_controls is prior_controls
+           and len(editor.round_controls) == 7 and all(control.rule() == rules.rule() for control, *_ in editor.round_controls))
+        complete(editor, queued)
+        plan = editor._plans[ORIGINAL.code]
+        ok("116 clubs produce 115 ties, 230 matches and 14 logical matchdays with one Builder preview",
+           sum(len(stage["ties"]) for stage in plan["knockout"]["rounds"]) == 115
+           and metric(editor, 1) == "230" and metric(editor, 3) == "14" and build.call_count == 1 and not queued)
+        ok("round cards show 116 clubs, 52 ties, 104 matches and 12 byes",
+           any("116 clubs · 52 ties · 104 matches" in label.text() for label in editor.round_cards.findChildren(QLabel))
+           and any("12 byes" in label.text() for label in editor.round_cards.findChildren(QLabel)))
+        editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
+        editor.round_controls[0][-1].edit.setDate(D.CupDate.year.addDays(54))
+        saved_dates = deepcopy(editor.requests[ORIGINAL.code]["round_dates"])
+        editor.reset_round(0)
+        complete(editor, queued)
+        saved_rules = editor.requests[ORIGINAL.code]["round_rules"]
+        ok("individual reset restores only the selected rules and keeps calendar conflict visible",
+           saved_rules[0] == D.round_rules(None, 1)[0] and all(rule == rules.rule() for rule in saved_rules[1:])
+           and editor.requests[ORIGINAL.code]["round_dates"] == saved_dates
+           and editor.validation_status.text() == "Invalid plan"
+           and "saved return date" in editor.summary.text())
+        rules.legs.setCurrentIndex(rules.legs.findData(1))
+        editor.apply_defaults.click()
+        complete(editor, queued)
+        ok("bulk rule changes preserve saved manual dates on validation failure",
+           editor.requests[ORIGINAL.code]["round_dates"] == saved_dates
+           and editor.validation_status.text() == "Invalid plan")
+        editor.reset_dates()
+        complete(editor, queued)
+        saved_rules = editor.requests[ORIGINAL.code]["round_rules"]
+        saved_rules[0]["penalties"] = False
+        editor.edited(remount=True)
+        complete(editor, queued)
+        first = editor.round_controls[0][0]
+        ok("unsupported saved rules are visible and remain intact until explicitly corrected",
+           editor.validation_status.text() == "Invalid plan" and first.method.currentData() == "unsupported"
+           and not editor.requests[ORIGINAL.code]["round_rules"][0]["penalties"])
+        first.method.setCurrentIndex(first.method.findData("extra"))
+        complete(editor, queued)
+        ok("correcting the saved tie-break restores a valid plan",
+           editor.validation_status.text() == "Valid offline plan" and build.call_count == 1)
+        page.apply_section(page.domestic_section)
+        committed = deepcopy(app.project.recipe["advanced_domestic_cups"])
+        ok("Apply makes the full draft one Undo step and Redo restores the exact saved rules",
+           app.project.undo() and "advanced_domestic_cups" not in app.project.recipe
+           and app.project.redo() and app.project.recipe["advanced_domestic_cups"] == committed)
         page.close()
 
 
@@ -501,6 +671,8 @@ def build_gate():
 if __name__ == "__main__":
     run()
     transitions()
+    removal_and_picker()
+    bulk_round_rules()
     worker_shutdown()
     initialization()
     build_gate()

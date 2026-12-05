@@ -15,13 +15,13 @@ def validate_phase_options(request):
         raise ValueError("group dates require a group stage")
 
 
-def round_rules(spec, rounds):
+def round_rules(spec, rounds, *, require_winner=True):
     if spec is None:
         spec = [{} for _ in range(rounds)]
     if not isinstance(spec, list) or len(spec) != rounds:
         raise ValueError("Supply one set of knockout rules per round")
     normalized = []
-    for settings in spec:
+    for index, settings in enumerate(spec, 1):
         defaults = {"legs": 1, "venue": "home_away", "extra_time": True, "penalties": True}
         if not isinstance(settings, dict) or settings.keys() - defaults.keys():
             raise ValueError("Invalid knockout round rules")
@@ -30,6 +30,8 @@ def round_rules(spec, rounds):
                 or rule["venue"] not in ("home_away", "away_home", "neutral")
                 or type(rule["extra_time"]) is not bool or type(rule["penalties"]) is not bool):
             raise ValueError("Invalid legs, venue, extra time or penalties")
+        if require_winner and not rule["penalties"]:
+            raise ValueError(f"Round {index}: choose extra time and penalties or direct penalties. Penalties are required to resolve a level tie.")
         normalized.append(rule)
     return normalized
 
@@ -44,13 +46,21 @@ def round_dates(spec, rules):
     """One native day-of-year per leg. Null entries remain automatic."""
     if not isinstance(spec, list) or len(spec) != len(rules):
         raise ValueError("Supply one round_dates entry per knockout round")
-    for days, rule in zip(spec, rules):
+    normalized = []
+    for index, (days, rule) in enumerate(zip(spec, rules), 1):
+        legs = rule["legs"]
         if days is None:
+            normalized.append(None)
             continue
-        if (not isinstance(days, list) or len(days) != rule["legs"]
+        if (not isinstance(days, list) or not 1 <= len(days) <= 2
                 or any(d is not None and (type(d) is not int or not 0 <= d < 365) for d in days)):
             raise ValueError("Supply one native day or null per leg in round_dates")
-    return spec
+        if any(day is not None for day in days[legs:]):
+            raise ValueError(f"Round {index} has a saved return date with single-leg rules. "
+                             "Use two legs to edit that date, or restore automatic dates.")
+        # Rule changes alter the applicable slots, never the saved date overrides.
+        normalized.append((days + [None] * legs)[:legs])
+    return normalized
 
 
 def group_date_settings(spec, matchdays):

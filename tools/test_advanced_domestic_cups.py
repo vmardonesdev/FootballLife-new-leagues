@@ -76,6 +76,15 @@ class DomesticCupIdentity(unittest.TestCase):
         self.assertEqual(self.resolve(), [])
         B.require_advanced_domestic_cup_runtime([])
 
+    def test_builder_rejects_knockout_rules_without_a_definitive_tie_break(self):
+        for extra_time in (True, False):
+            draft = {"advanced_domestic_cups": [dict(self.original, format="knockout", divisions=[{"original": 67}],
+                                                   round_rules=[{"extra_time": extra_time, "penalties": False}] * 5)]}
+            cups = B.plan_advanced_domestic_cups(draft, self.comps, self.regs, self.regions)
+            with patch.object(B, "game_leagues", return_value=[(67, 55, "Liga de Primera", list(range(18)))]):
+                with self.assertRaisesRegex(B.BuildError, "Penalties are required"):
+                    B.plan_domestic_participants(cups, draft, "unused", [], self.regs, self.regions)
+
     def test_generated_classic_slots_have_no_in_place_advanced_route(self):
         for kind, code in (("national", "FL_ALBANIA_CUP"), ("league", "FL_G067_LCUP")):
             with self.subTest(kind=kind):

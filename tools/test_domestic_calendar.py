@@ -62,6 +62,20 @@ class MatchRulesAndCalendar(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "64 clubs selected, 64 places configured.*limit is 48 clubs"):
             cup("Groups", 64, spec={"groups": 8, "size": 8, "legs": 1, "qualifiers": 2})
 
+    def test_two_methods_and_neutral_venue_on_either_leg_format(self):
+        for legs in (1, 2):
+            for extra_time in (True, False):
+                with self.subTest(legs=legs, extra_time=extra_time):
+                    rules = [{"legs": legs, "venue": "neutral", "extra_time": extra_time}]
+                    model = cup_calendar(cup("Final", 2, rules=rules), Season(2027, True), [1, 2])
+                    dates = runner_dates(model, schedule_cups([model], [], CAPACITY))
+                    self.assertEqual(bool(dates[0][1]), legs == 2)
+                    self.assertTrue(dates[0][2] & RULE_NEUTRAL)
+                    self.assertEqual(dates[0][2], 1 | RULE_NEUTRAL | 16 | (8 if extra_time else 0))
+                    rules[0]["penalties"] = False
+                    with self.assertRaisesRegex(ValueError, "Penalties are required"):
+                        cup_calendar(cup("Final", 2, rules=rules), Season(2027, True), [1, 2])
+
     def test_draw_seed_regions_and_staggered_eligibility(self):
         plan = plan_knockout(22)
         clubs = list(range(1, 23))
@@ -202,7 +216,7 @@ def run_native():
     if not zig:
         raise SystemExit("Zig is required for the native match-rule fixture")
     plan = cup("Native", 4, rules=[{"legs": 2, "venue": "away_home", "extra_time": False},
-                                  {"venue": "neutral", "penalties": False}])
+                                  {"venue": "neutral"}])
     plan["round_dates"] = [[95, 102], [109]]
     calendar = cup_calendar(plan, Season(2027, False), [11, 12, 13, 14])
     dates = runner_dates(calendar, schedule_cups([calendar], [], CAPACITY))

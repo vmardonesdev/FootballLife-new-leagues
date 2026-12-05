@@ -176,7 +176,15 @@ def run():
     oe.rows[0][1][0].setChecked(False)
     ok("national cup controls supercup enablement", not oe.rows[0][1][3].isEnabled())
     page.apply_section(ours)
-    ok("disabling national cup removes supercup", "cup" not in changed_league and "supercup" not in changed_league)
+    ok("disabling national cup keeps its dependent supercup intact",
+       changed_league["cup"] and changed_league["supercup"]
+       and "Remove the associated Super Cup first" in ours["message"].text())
+    page.discard_section(ours)
+    ours["editor"].rows[0][1][3].setChecked(False)
+    page.apply_section(ours)
+    ours["editor"].rows[0][1][0].setChecked(False)
+    page.apply_section(ours)
+    ok("dependent cups can be removed explicitly in order", "cup" not in changed_league and "supercup" not in changed_league)
     # Actual Edit League uses the same fields, not a duplicate cup configuration.
     changed_league["cup"] = True
     dialog = B.LeagueDialog(None, project, changed_league)
