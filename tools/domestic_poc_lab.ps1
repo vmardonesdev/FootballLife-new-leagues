@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Prepare','Verify','SeedProfile','VerifyRouting','Launch','ArchiveProfile')]
+    [ValidateSet('Prepare','Verify','SeedProfile','VerifyRouting','Launch','ArchiveProfile','SelectIdentity','SelectClassic')]
     [string]$Mode,
+    [switch]$Identity,
     [string]$Lab = (Join-Path $PSScriptRoot '../out/domestic-poc-lab'),
     [string]$GameSource,
     [string]$Tables,
@@ -10,15 +11,16 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$profile = '20279901'
+$profile = if ($Identity) {'20279902'} else {'20279901'}
 $exeHash = 'EF263E8533D7BF1470C7E67B33A3CCDB5B31114BDF57EA47C3CB75B6A09642D1'
 $scratch = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../out')).TrimEnd('\')
 $root = [IO.Path]::GetFullPath($Lab).TrimEnd('\')
 if ((Split-Path $root -Parent) -ne $scratch) { throw 'Use a new direct child of the worktree out directory.' }
 $game = Join-Path $root 'FL27'
 $sider = Join-Path $game 'SiderAddons'
-$world = Join-Path $sider 'livecpk\DomesticPoC'
-$proof = Join-Path $root 'classic-lab.json'
+$worldName = if ($Identity) {'DomesticPoCAdvancedIdentity'} else {'DomesticPoC'}
+$world = Join-Path $sider "livecpk\$worldName"
+$proof = Join-Path $root $(if ($Identity) {'identity-lab.json'} else {'classic-lab.json'})
 $gameFiles = 'FL_2027.exe','version.ini','amd_ags_x64.dll','AnselSDK64.dll',
              'sdkencryptedappticket64.dll','steamclient64.dll','steam_api64.dll','xinput1_3.dll'
 $archives = 'Data','download'
@@ -68,7 +70,58 @@ function Get-ProfileInventory($Path, $Base) {
 }
 
 Assert-Plain $scratch
+if ($Mode -in 'SelectIdentity','SelectClassic') {
+    Assert-Closed
+    if ($Identity) { throw 'SelectIdentity and SelectClassic choose the mode themselves.' }
+    $toIdentity = $Mode -eq 'SelectIdentity'
+    & $PSCommandPath -Lab $root -Mode Verify -Identity:(!$toIdentity)
+    $classic = Join-Path $root 'classic-config'
+    $identityConfig = Join-Path $root 'identity-config'
+    $activeFiles = @((Join-Path $game 'sys.ini'),(Join-Path $sider 'sider.ini'),(Join-Path $sider 'modules\fl26world.txt'))
+    if ($toIdentity -and !(Test-Path -LiteralPath $identityConfig)) {
+        $candidate = Join-Path $scratch 'native-poc01-advanced-identity/candidate-source/SiderAddons/livecpk/DomesticPoC'
+        Assert-Plain $candidate
+        Get-ChildItem -LiteralPath $candidate -Recurse -Force | ForEach-Object { Assert-Plain $_.FullName }
+        $advanced = Join-Path $sider 'livecpk\DomesticPoCAdvancedIdentity'
+        if (Test-Path -LiteralPath $advanced) { throw 'The identity overlay destination already exists.' }
+        Copy-Item -LiteralPath $candidate -Destination $advanced -Recurse
+        New-Item -ItemType Directory -Path $identityConfig | Out-Null
+        $sys = [IO.File]::ReadAllText($activeFiles[0]) -replace '(?m)^SteamID=20279901(?=\r?$)','SteamID=20279902'
+        $ini = [IO.File]::ReadAllText($activeFiles[1]).Replace('\livecpk\DomesticPoC"', '\livecpk\DomesticPoCAdvancedIdentity"')
+        $ini = $ini -replace '(?m)^lua\.module = "ML_FastForward\.lua"\r?\n',''
+        [IO.File]::WriteAllText((Join-Path $identityConfig 'sys.ini'),$sys,[Text.Encoding]::ASCII)
+        [IO.File]::WriteAllText((Join-Path $identityConfig 'sider.ini'),$ini,[Text.Encoding]::ASCII)
+        Copy-Item -LiteralPath (Join-Path $advanced 'fl26world.txt') -Destination $identityConfig
+        $base = Get-Content -LiteralPath $proof -Raw | ConvertFrom-Json
+        $files = [ordered]@{}
+        foreach ($entry in $base.Files.PSObject.Properties) {
+            if ($entry.Name -notlike 'FL27\SiderAddons\livecpk\*') { $files[$entry.Name] = $entry.Value }
+        }
+        foreach ($file in Get-ChildItem -LiteralPath $advanced -File -Recurse) {
+            $files[$file.FullName.Substring($root.Length+1)] = (Get-FileHash -LiteralPath $file.FullName).Hash
+        }
+        foreach ($file in $activeFiles) {
+            $files[$file.Substring($root.Length+1)] = (Get-FileHash -LiteralPath (Join-Path $identityConfig (Split-Path $file -Leaf))).Hash
+        }
+        @{Source=$base.Source; Profile='20279902'; Token=[guid]::NewGuid().ToString(); Files=$files} |
+            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $root 'identity-lab.json') -Encoding UTF8
+        New-Item -ItemType Directory -Path $classic | Out-Null
+        Copy-Item -LiteralPath $activeFiles -Destination $classic
+    }
+    $from,$to = if ($toIdentity) { $classic,$identityConfig } else { $identityConfig,$classic }
+    Assert-Plain $from
+    Assert-Plain $to
+    try {
+        foreach ($file in $activeFiles) { Copy-Item -LiteralPath (Join-Path $to (Split-Path $file -Leaf)) -Destination $file }
+        & $PSCommandPath -Lab $root -Mode Verify -Identity:$toIdentity
+    } catch {
+        foreach ($file in $activeFiles) { Copy-Item -LiteralPath (Join-Path $from (Split-Path $file -Leaf)) -Destination $file }
+        throw
+    }
+    return
+}
 if ($Mode -eq 'Prepare') {
+    if ($Identity) { throw 'Prepare the Classic lab first, then use SelectIdentity.' }
     if (!$GameSource -or !$Tables) { throw 'Prepare requires -GameSource and -Tables.' }
     Assert-Closed
     $source = (Resolve-Path -LiteralPath $GameSource).Path
@@ -155,7 +208,7 @@ foreach ($folder in $root,$game,$sider,(Join-Path $sider 'modules'),(Join-Path $
 Assert-Plain $proof
 $manifest = Get-Content -LiteralPath $proof -Raw | ConvertFrom-Json
 if ($manifest.Profile -ne $profile -or $manifest.Files.'FL27\FL_2027.exe' -ne $exeHash) {
-    throw 'This is not the prepared Classic lab.'
+    throw 'This is not the selected isolated lab configuration.'
 }
 foreach ($name in $archives) {
     $link = Get-Item -LiteralPath (Join-Path $game $name) -Force
@@ -170,10 +223,18 @@ foreach ($entry in $manifest.Files.PSObject.Properties) {
     if ((Get-FileHash -LiteralPath $path).Hash -ne $entry.Value) { throw "Lab input changed: $($entry.Name)" }
 }
 $worldText = Get-Content -LiteralPath (Join-Path $sider 'modules\fl26world.txt') -Raw
-if ($worldText -match '(?m)^\s*domestic_owner\b' -or $worldText -notmatch '(?m)^dates 255 like=23\s*$') {
-    throw 'Expected the matched eight-club Classic world, with Advanced ownership absent.'
+if ($worldText -match '(?m)^\s*domestic_owner\b' -or
+    ($Identity -and $worldText -match '(?m)^\s*(dates|ccup)\s+255\b') -or
+    (!$Identity -and $worldText -notmatch '(?m)^dates 255 like=23\s*$')) {
+    throw 'Unexpected registration directives for this isolated world.'
 }
-"Verified Classic lab: $game"
+$selectedIni = [IO.File]::ReadAllText((Join-Path $sider 'sider.ini'))
+$roots = [regex]::Matches($selectedIni,'(?m)^\s*cpk\.root\s*=\s*"([^"]+)"')
+if ($roots.Count -ne 1 -or $roots[0].Groups[1].Value -ne ".\livecpk\$worldName") { throw 'Unexpected CPK roots.' }
+if ([IO.File]::ReadAllText((Join-Path $game 'sys.ini')) -notmatch ('(?m)^SteamID=' + $profile + '\r?$')) {
+    throw 'The lab sys.ini SteamID does not match the selected profile.'
+}
+"Verified lab world ${worldName}: $game"
 if ($Mode -in 'Prepare','Verify') { return }
 
 Assert-Closed

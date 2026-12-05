@@ -1,6 +1,6 @@
 # Domestic Cups native viability · PoC 0–1
 
-**Status.** The isolated FL27 Classic lab launched and loaded the DomesticPoC overlay. Native readback verified the matched Classic cup's registration and opening schedule in the new August 1, 2026 Master League. Quarter-final results and winner advancement passed on September 26. Final completion and post-round recovery remain unverified. Advanced runner execution remains blocked.
+**Status.** The isolated FL27 Classic lab launched and loaded the DomesticPoC overlay. Native readback verified the matched Classic cup's registration and opening schedule in the new August 1, 2026 Master League. Quarter-final results and winner advancement passed on September 26. Final completion and post-round recovery remain unverified. The isolated Advanced overlay loaded its empty master in-game. Active registration and runner execution remain blocked.
 
 ## Evidence audit
 
@@ -82,7 +82,9 @@ All four quarter-finals were marked played. Native readback confirmed PoC Eight 
 
 Use `domestic_poc_preflight.py --stage-identity-probe` to produce a detached overlay with the empty CID 131/regulation 255 master and no Classic registration for that slot. The three staged tables round-trip and unrelated rows remain byte-identical. The existing Advanced Build guard is unchanged. This overlay carries no runtime ownership declaration and must only be mounted in the isolated lab with a new profile. It is a read-only identity experiment, so neither an empty loaded row nor a successful first boot proves active registration.
 
-Once the Classic processes are closed, preserve their overlay and SteamID 20279901. Verify unused profile 20279902 before mounting the staged data as `DomesticPoCAdvancedIdentity`. Use `domestic_poc_readback.py --advanced-identity --pid <lab-PID> --label advanced-empty-master` to check raw identity, format, active/start fields, roster and absence of stock matches. The probe rejects the Classic profile. The next writer still needs a scoped start and registration sequence, a date-vector contract, and the existing runner bound to the verified native callback.
+The launcher now supports `-Mode SelectIdentity` and `-Mode SelectClassic` while both processes are closed. An offline switch to Identity, back to Classic, and then back to Identity passed verification each time. Classic SteamID 20279901 and its overlay were preserved. The native resolver verified the independent route for 20279902. Use `-Identity` for SeedProfile, VerifyRouting and Launch after selecting the identity overlay. Identity mode omits Fast Forward.
+
+In the first identity run, Sider loaded only `DomesticPoCAdvancedIdentity`. The direct native startup snapshot from PID 9588 found CID 131, regulation 255, knockout format 3, start sentinel 65535, inactive state, zero participants, zero round records and zero matches. The snapshot is `out/domestic-poc-lab/advanced-empty-master-startup.json`. This establishes table loading before career creation. Verify the same expected identity and absence of stock-created fixtures after creating a fresh 2026 Master League. Use `domestic_poc_readback.py --advanced-identity --pid <lab-PID> --label advanced-empty-master`. The probe rejects the Classic profile. The next writer still needs a scoped start and registration sequence, a date-vector contract, and the existing runner bound to the verified native callback.
 
 ### Next experiment
 

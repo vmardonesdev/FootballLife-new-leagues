@@ -29,6 +29,8 @@ def advanced_identity_checkpoint(pid, lab, label):
     evidence = {"label": label, "pid": pid, "registration": None, "rounds": []}
 
     def inspect(mem, block):
+        if not block:
+            raise SystemExit("The native competition block is unavailable. Load the isolated Master League first.")
         data = inspect_competition_info(mem, block, {reg})
         evidence["rounds"] = [row["kind"] for row in data["rounds"] if row["regulation"] == reg]
         if str(reg) in data["records"]:
