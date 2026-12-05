@@ -1,10 +1,13 @@
 """Offline identity and safety checks using small in-memory competition tables."""
 
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import leaguebuilder as B
+import idledger
 import mkleague as M
 
 
@@ -32,7 +35,7 @@ class DomesticCupIdentity(unittest.TestCase):
         self.comps = b"".join(competition(cid, code) for cid, code in (
             (55, "CHILE_D1_LEAGUE"), (56, "CHILE_D1_CUP"),
             (57, "CHILE_SUPER_CUP"), (59, "ARGENTINA_D1_LEAGUE"),
-            (60, "ARGENTINA_D1_CUP"), (61, "FL_ADV_TAKEN")))
+            (60, "ARGENTINA_D1_CUP"), (61, "FL_ADV_TAKEN"), (112, "BELGIUM_CUP")))
         self.regs = {
             67: regulation(55, 67, "Liga de Primera", 18, league=True),
             68: regulation(56, 68, "Copa Chile", 32),
@@ -40,8 +43,9 @@ class DomesticCupIdentity(unittest.TestCase):
             70: regulation(59, 70, "Liga Profesional", 20, league=True),
             71: regulation(60, 71, "Copa Argentina", 32),
             80: regulation(61, 80, "Already used", 32),
+            122: regulation(112, 122, "Belgian Cup", 16),
         }
-        self.regions = {55: 18, 56: 18, 57: 18, 59: 17, 60: 17, 61: 17}
+        self.regions = {55: 18, 56: 18, 57: 18, 59: 17, 60: 17, 61: 17, 112: 8}
         self.original = {"kind": "national", "code": "CHILE_D1_CUP", "original": {"cid": 56, "reg": 68}}
         self.new = {"kind": "league", "code": "FL_ADV_TEST", "name": "New League Cup"}
 
@@ -115,6 +119,65 @@ class DomesticCupIdentity(unittest.TestCase):
                 runtime.assert_not_called()
         with self.assertRaisesRegex(B.BuildError, "must be a list"):
             B.build({"settings": {"advanced_domestic_cups": None}}, None, None)
+
+    def test_staged_writes_preserve_unrelated_rows_and_pin_rebuilds(self):
+        other = dict(self.new, code="FL_ADV_OTHER", name="Other Cup")
+        plan = {"advanced_domestic_cups": self.resolve(self.original, self.new, other),
+                "game_europe": [(68, 0, 3, 67)],
+                "cup_ids": {"ccup:LEGACY": {"cid": 130, "reg": 255}},
+                "id_spent": {"cids": [131], "rids": [256]}}
+        entries = []
+        for eid, cid in enumerate((56, 60, 56, 57), 1):
+            row = bytearray(M.ENT)
+            M.set_ent_cid(row, cid)
+            row[M.E_EID] = eid
+            entries.append(bytes(row))
+        source = (self.comps, b"".join(self.regs.values()), b"".join(entries))
+        with TemporaryDirectory(prefix="advanced-cups-") as tmp:
+            M.write_tables(tmp, *source)
+            db = Path(tmp) / "common" / "etc" / "pesdb"
+            before = deepcopy(plan)
+            result, ids, owners = B.stage_advanced_domestic_cups(plan, db, legacy_regs={257})
+            self.assertEqual(plan, before)
+            self.assertEqual(owners[68], {"cid": 56, "code": "CHILE_D1_CUP", "suppress_stock": True})
+            self.assertEqual(len(owners), 3)
+            self.assertTrue(all(not owners[pair["reg"]]["suppress_stock"] for pair in ids.values()))
+            self.assertTrue(all(pair["cid"] not in (130, 131) and pair["reg"] not in (255, 256, 257)
+                                for pair in ids.values()))
+            self.assertEqual(bytes(result[0][:len(source[0])]), source[0])
+            stock_regs = bytearray(source[1])
+            stock_regs[list(self.regs).index(68) * M.REG + M.R_TEAMS] &= 0xc0
+            self.assertEqual(result[1][:len(stock_regs)], stock_regs)
+            self.assertEqual(result[2], entries[1] + entries[3])
+            for key, pair in ids.items():
+                idx = M.find_code(result[0], key.partition(":")[2])
+                self.assertEqual(M.comp_cid(result[0], idx * M.COMP), pair["cid"])
+                row = next(result[1][i:i + M.REG] for i in range(0, len(result[1]), M.REG)
+                           if B.u16(result[1], i + M.R_ID) == pair["reg"])
+                self.assertEqual(M.reg_cid(row), pair["cid"])
+                self.assertEqual(row[M.R_TEAMS] & 0x3f, 0)
+            names = ("Competition.bin", "CompetitionRegulation.bin", "CompetitionEntry.bin")
+            self.assertEqual(tuple(M.load(db, name) for name in names), source)
+            candidate = Path(tmp) / "candidate"
+            M.write_tables(candidate, *result)
+            self.assertEqual(tuple(M.load(candidate / "common" / "etc" / "pesdb", name) for name in names), result)
+            ledger = {"format": 1, "plan": {"cup_ids": plan["cup_ids"] | ids}, "spent": plan["id_spent"]}
+            rebuilt = dict(plan, prev_cup_ids=ledger["plan"]["cup_ids"], id_spent=idledger.spent_of(ledger),
+                           advanced_domestic_cups=list(reversed(plan["advanced_domestic_cups"])))
+            rebuilt_tables, new_ids, rebuilt_owners = B.stage_advanced_domestic_cups(rebuilt, db, legacy_regs={257})
+            self.assertEqual(new_ids, ids)
+            self.assertEqual(rebuilt_tables, result)
+            self.assertEqual(rebuilt_owners, owners)
+            self.assertEqual(idledger.compare(idledger.of_ledger(ledger),
+                                             idledger.ids_of({"cup_ids": plan["cup_ids"] | new_ids}, {})), {})
+            with self.assertRaisesRegex(B.BuildError, "existing owner"):
+                B.stage_advanced_domestic_cups(plan, db, legacy_regs={68})
+            with self.assertRaisesRegex(B.BuildError, "cannot keep its pinned IDs"):
+                B.stage_advanced_domestic_cups(rebuilt, db, legacy_regs={ids["advanced:FL_ADV_TEST"]["reg"]})
+            with self.assertRaisesRegex(B.BuildError, "existing competition code"):
+                collision = dict(plan, advanced_domestic_cups=[dict(self.resolve(self.new)[0], code="FL_ADV_TAKEN")])
+                B.stage_advanced_domestic_cups(collision, db, legacy_regs=())
+            self.assertEqual(tuple(M.load(db, name) for name in names), source)
 
 
 if __name__ == "__main__":

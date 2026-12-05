@@ -108,7 +108,8 @@ def load(d, n):
     p = os.path.join(d, n)
     if HELD is not None and _key(p) in HELD:
         return bytearray(HELD[_key(p)][1])
-    data = bytearray(pesdb.wesys_unpack(open(p, "rb").read()))
+    with open(p, "rb") as f:
+        data = bytearray(pesdb.wesys_unpack(f.read()))
     if HELD is not None:
         HELD[_key(p)] = (p, bytes(data), False)
     return data
@@ -318,8 +319,8 @@ def add_league(comp, regs, ents, cid, reg, region, name, code, teams,
     put_names(g, 0, name)
     regs += g
 
-    eid = max(int.from_bytes(ents[i * ENT + E_EID:i * ENT + E_EID + 4], "little")
-              for i in range(nent))
+    eid = max((int.from_bytes(ents[i * ENT + E_EID:i * ENT + E_EID + 4], "little")
+               for i in range(nent)), default=0)
     for k, t in enumerate(teams):
         e = bytearray(ENT)
         e[E_TEAM:E_TEAM + 4] = t.to_bytes(4, "little")
@@ -344,7 +345,8 @@ def write_tables(out, comp, regs, ents):
         if HELD is not None:
             HELD[_key(p)] = (p, bytes(b), True)
         else:
-            open(p, "wb").write(pesdb.wesys_pack(bytes(b)))
+            with open(p, "wb") as f:
+                f.write(pesdb.wesys_pack(bytes(b)))
         print("  wrote %s (%d records)" % (n, len(b) // sizes[n]))
 
 

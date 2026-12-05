@@ -10792,23 +10792,121 @@ def split_phase_ids(pl, db, splits):
 SPENT = {"rids": set(), "cids": set()}   # build(): the id ledger's spent ids (plan's id_spent)
 
 
-def free_comp_ids(db, reserved=(), low=False, keep=(), keep_c=()):
+def free_comp_ids(db, reserved=(), low=False, keep=(), keep_c=(), *, spent=None):
     """competition ids and regulation ids (from CCUP_REG_FROM) nothing in the world's tables in
     <db> uses, nor anything kept for later -- the leagues' ids, the band 320..499 and the top band
     920..1022 too, whether or not this game has it on; `low`: with the ids under 130 (low_cids).
     `keep`: the cups' regulation ids of the last Build -- one of them on the top band stays free for
     its cup (before band-wide a cup took 500..1023, and a career holds its id). SPENT: the ids of the
     world's id ledger no other cup may take; keep and keep_c (a cup's own ids) still come back"""
+    spent = SPENT if spent is None else spent
     comp, regs = M.load(db, "Competition.bin"), M.load(db, "CompetitionRegulation.bin")
     used_cid = {M.comp_cid(comp, i) for i in range(0, len(comp), M.COMP)}
     used_reg = {u16(regs, i + M.R_ID) & 0x3ff for i in range(0, len(regs), M.REG)}
     taken = (used_reg | CCUP_KEEP | W.BAD_REG | set(W.MOVED_REG.values())
              | (set(fl26world.DEFAULT_SLOT) - set(fl26world.TOP_BAND))    # the top band: below, with keep
              | set(fl26world.NO_SLOT_IDS) | set(fl26world.SHARED_IDS) | set(fl26world.SKIP_IDS)
-             | (set(fl26world.TOP_BAND) - set(keep)) | set(reserved) | (SPENT["rids"] - set(keep)))
-    used_cid = used_cid | (SPENT["cids"] - set(keep_c))
+             | (set(fl26world.TOP_BAND) - set(keep)) | set(reserved) | (spent["rids"] - set(keep)))
+    used_cid = used_cid | (spent["cids"] - set(keep_c))
     return ([c for c in W.cid_pool(CID_FROM, low) if c not in used_cid and c != UECL_CID and c not in AVOID_CIDS],
             [r for r in range(CCUP_REG_FROM, fl26world.BASE_ID_LIMIT) if r not in taken])
+
+
+def advanced_domestic_ids(pl, db, new_cups, legacy_regs):
+    """Reserve stable IDs after legacy allocation, using the same pools as the other cups."""
+    if not new_cups:
+        return {}
+    previous, current = pl.get("prev_cup_ids") or {}, pl.get("cup_ids") or {}
+    keys = ["advanced:" + cup["code"] for cup in new_cups]
+    pins = {key: previous[key] for key in keys if key in previous}
+    foreign = {key: pair for key, pair in previous.items() if key not in pins}
+    spent = {key: set((pl.get("id_spent") or {}).get(key, ())) for key in ("rids", "cids")}
+    cids, regs = free_comp_ids(db, reserved=legacy_regs, low=pl.get("low_cids"),
+                              keep=cup_regs(pins), keep_c=cup_cids_of(pins), spent=spent)
+    free_cids = set(cids) - cup_cids_of(foreign) - cup_cids_of(current)
+    free_regs = set(regs) - cup_regs(foreign) - cup_regs(current)
+    result = {}
+    for key, pair in pins.items():
+        if (key in current or not isinstance(pair, dict) or set(pair) != {"cid", "reg"}
+                or type(pair["cid"]) is not int or type(pair["reg"]) is not int
+                or pair["cid"] not in free_cids or pair["reg"] not in free_regs):
+            raise BuildError("Advanced domestic cup %s cannot keep its pinned IDs" % key)
+        result[key] = dict(pair)
+        free_cids.remove(pair["cid"])
+        free_regs.remove(pair["reg"])
+    for key in sorted(set(keys) - result.keys()):
+        if key in current:
+            raise BuildError("Advanced domestic cup %s already has an owner" % key)
+        if not free_cids or not free_regs:
+            raise out_of_ids(key)
+        cid = next(c for c in cids if c in free_cids)
+        reg = next(r for r in regs if r in free_regs)
+        result[key] = {"cid": cid, "reg": reg}
+        free_cids.remove(cid)
+        free_regs.remove(reg)
+    return result
+
+
+def stage_advanced_domestic_cups(pl, db, *, legacy_regs):
+    """Return candidate tables, ledger entries and exclusive runtime claims.
+
+    Run after legacy table generation. The caller supplies all competing runtime
+    registrations. A replacement claim requires stock suppression before game
+    registration. These candidate tables must stay unpublished until the paired
+    runtime can enforce that handoff. The ordinary Build path remains guarded.
+    """
+    comp, regs, ents = (M.load(db, name) for name in
+                        ("Competition.bin", "CompetitionRegulation.bin", "CompetitionEntry.bin"))
+    cups = pl.get("advanced_domestic_cups") or []
+    new_cups = [cup for cup in cups if cup["ownership"] == "advanced-generated"]
+    legacy_regs = set(legacy_regs)
+    pins = pl.get("prev_cup_ids") or {}
+    current = pl.get("cup_ids") or {}
+    claimed_cids = cup_cids_of(pins) | cup_cids_of(current)
+    claimed_regs = legacy_regs | cup_regs(pins) | cup_regs(current)
+    ids = advanced_domestic_ids(pl, db, new_cups, legacy_regs)
+    regulation_ids = [u16(regs, i + M.R_ID) for i in range(0, len(regs), M.REG)]
+    owners = {}
+    replacements = set()
+    for cup in sorted(cups, key=lambda cup: cup["code"]):
+        code = cup["code"]
+        original = cup["ownership"] == "customized-original"
+        if original:
+            cid, reg = cup["cid"], cup["reg"]
+            if cid in claimed_cids or reg in claimed_regs:
+                raise BuildError("Advanced domestic cup %s conflicts with an existing owner" % code)
+            crows = [i for i in range(0, len(comp), M.COMP) if M.comp_cid(comp, i) == cid]
+            rrows = [i for i in range(0, len(regs), M.REG) if M.reg_cid(regs, i) == cid]
+            if (len(crows) != 1 or len(rrows) != 1 or M.code_of(comp[crows[0]:crows[0] + M.COMP]) != code
+                    or u16(regs, rrows[0] + M.R_ID) != reg or regulation_ids.count(reg) != 1
+                    or regs[rrows[0] + M.R_TYPE] != 3
+                    or regs[rrows[0] + M.R_TEAMS] & 0x3f <= 2):
+                raise BuildError("Advanced domestic cup %s no longer matches its original table rows" % code)
+            regs[rrows[0] + M.R_TEAMS] &= 0xc0
+            replacements.add(cid)
+        else:
+            pair = ids["advanced:" + code]
+            cid, reg = pair["cid"], pair["reg"]
+            if any(M.code_of(comp[i:i + M.COMP]).upper() == code for i in range(0, len(comp), M.COMP)):
+                raise BuildError("Advanced domestic cup %s uses an existing competition code" % code)
+            try:
+                # Empty candidate in the special region, with no stock entrants or calendar configuration.
+                prototype = next(i for i in range(0, len(comp), M.COMP)
+                                 if M.code_of(comp[i:i + M.COMP]) == "BELGIUM_CUP")
+                proto_reg = next(i for i in range(0, len(regs), M.REG)
+                                 if M.reg_cid(regs, i) == M.comp_cid(comp, prototype))
+                if regs[proto_reg + M.R_TYPE] != 3:
+                    raise ValueError("BELGIUM_CUP is not a knockout prototype")
+                M.add_league(comp, regs, ents, cid, reg, M.enc_region(26), cup["name"], code, [],
+                             proto_code="BELGIUM_CUP", quiet=True)
+            except (SystemExit, StopIteration, ValueError) as exc:
+                raise BuildError("Advanced domestic cup %s cannot stage its competition rows" % code) from exc
+        if reg in owners or any(owner["cid"] == cid for owner in owners.values()):
+            raise BuildError("Advanced domestic cup %s conflicts with another advanced owner" % code)
+        owners[reg] = {"cid": cid, "code": code, "suppress_stock": original}
+    ents = b"".join(ents[i:i + M.ENT] for i in range(0, len(ents), M.ENT)
+                    if M.ent_cid(ents, i) not in replacements)
+    return (comp, regs, ents), ids, owners
 
 
 def like_reg(db, code):
