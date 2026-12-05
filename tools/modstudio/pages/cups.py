@@ -42,6 +42,8 @@ class Cups(BuilderPage):
         self.apply_button = self.action("Apply", lambda: self.apply_section(self.current_section()), "primary")
         self.add_cup = self.action("Add Cup", self.add_domestic_cup, "primary")
         self.add_cup.setEnabled(False)
+        self.remove_cups = self.action("Remove Cups", self.remove_domestic_cups, "danger")
+        self.remove_cups.setEnabled(False)
         self.discard_button.setEnabled(False)
         self.apply_button.setEnabled(False)
         self.more_button = self.more([("Competition names", lambda: app.page("NewLeagues").competition_names()),
@@ -49,8 +51,6 @@ class Cups(BuilderPage):
                    ("Trophies", lambda: app.open_page("Trophies"))])
         self.recheck_plan = QAction(_("Recheck Plan"), self)
         self.recheck_plan.triggered.connect(self.recheck_domestic_plan)
-        self.remove_cup = QAction(_("Remove Cup"), self)
-        self.remove_cup.triggered.connect(self.remove_domestic_cup)
         # Keep the shared theme's original action dimensions and the 8px
         # title/help separation, independent of the page's vertical spacing.
         self.outer.takeAt(0)
@@ -111,6 +111,8 @@ class Cups(BuilderPage):
         section = self.tab_sections[self.tabs.currentIndex()]
         if section is self.domestic_section:
             editor = dict.get(section, "editor")
+            if editor is not None and editor.bulk_sources:
+                return section
             for legacy in self.sections:
                 if not legacy["dirty"]:
                     continue
@@ -133,17 +135,14 @@ class Cups(BuilderPage):
         editor = dict.get(self.domestic_section, "editor") if domestic else None
         self.add_cup.setVisible(domestic)
         self.add_cup.setEnabled(bool(editor and editor.can_add))
+        self.remove_cups.setVisible(domestic)
+        self.remove_cups.setEnabled(bool(editor and editor.can_remove))
         menu = self.more_button.menu()
         if editor and editor._active and editor.fl27 and editor.project.base and editor._active.code in editor.requests:
             if self.recheck_plan not in menu.actions():
                 menu.addAction(self.recheck_plan)
         else:
             menu.removeAction(self.recheck_plan)
-        if editor and editor.removable():
-            if self.remove_cup not in menu.actions():
-                menu.addAction(self.remove_cup)
-        else:
-            menu.removeAction(self.remove_cup)
 
     def recheck_domestic_plan(self):
         editor = dict.get(self.domestic_section, "editor")
@@ -155,10 +154,10 @@ class Cups(BuilderPage):
         if editor is not None:
             editor.add_competition()
 
-    def remove_domestic_cup(self):
+    def remove_domestic_cups(self):
         editor = self.domestic_section["editor"]
         if editor is not None:
-            editor.remove_competition()
+            editor.remove_cups()
 
     def show_international(self):
         """the International tab (the old Leagues > More > Club World Cup comes here)"""
@@ -539,6 +538,46 @@ class Cups(BuilderPage):
         other = [k[1] for k in self._drafts if k != self._key]
         self.say(_("Other worlds have unapplied cup drafts, kept until closing. Reopen their project to resume: %s") % ", ".join(other) if other else "")
 
+    def bulk_sections(self, section):
+        editor = dict.get(section, "editor")
+        if section is not self.domestic_section or not editor or not editor.bulk_sources:
+            return ()
+        return tuple(legacy for source, legacy in zip(("game", "ours"), self.sections)
+                     if source in editor.bulk_sources) + (section,)
+
+    def apply_bulk_removal(self, sections):
+        recipe = self.project.recipe
+        # Only league cup fields can be patched in place. Other editors replace their own top-level fields.
+        proposed = dict(recipe, leagues=[dict(league) for league in recipe.get("leagues", ())])
+        changed = False
+        rebuild = set()
+        for section in sections:
+            editor = section["editor"]
+            if editor is not None:
+                if not editor.can_rebase(recipe):
+                    rebuild.add(id(section))
+                changed |= editor.apply(proposed)
+        if changed:
+            recipe.clear()
+            recipe.update(proposed)
+        tables = self.table_inputs()
+        for section in sections:
+            if id(section) in rebuild:
+                self.replace_editor(section)
+            else:
+                editor = section["editor"]
+                if editor is not None:
+                    editor.accept_applied()
+                section["inputs"] = deepcopy(self.section_inputs(section, tables))
+                self.update_section(section)
+        self.domestic_selection_changed()
+        self.capture()
+        if changed:
+            self.project.touch(separate_undo=True)
+            domestic = self.domestic_section["editor"]
+            if domestic.requests:
+                domestic.edited()
+
     def apply_section(self, section):
         if self._recipe is not self.project.recipe:
             self.refresh()
@@ -547,6 +586,9 @@ class Cups(BuilderPage):
         if editor is None:
             return
         try:
+            if bulk := self.bulk_sections(section):
+                self.apply_bulk_removal(bulk)
+                return
             changed = editor.apply(self.project.recipe)
         except CupConflict as exc:
             self.message(section, str(exc))
@@ -561,7 +603,8 @@ class Cups(BuilderPage):
         if self._recipe is not self.project.recipe:
             self.refresh()
             return
-        self.replace_editor(section)
+        for touched in self.bulk_sections(section) or (section,):
+            self.replace_editor(touched)
         self.capture()
 
     def shown(self):

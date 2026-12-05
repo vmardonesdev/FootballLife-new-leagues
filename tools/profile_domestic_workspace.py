@@ -51,6 +51,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tables", required=True)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--bulk-removal", action="store_true")
+    parser.add_argument("--bulk-artwork", type=Path, help="Use one representative read-only crest in the removal fixture")
     args = parser.parse_args()
     B.FL27 = True
     B.CLUBS_MIN = B.CLUBS_MIN_FL27
@@ -194,6 +196,39 @@ def main():
         until = time.monotonic() + 10
         while not competing and time.monotonic() < until:
             wait(.02)
+        bulk = None
+        if args.bulk_removal:
+            phase = "bulk_removal"
+            bulk = {}
+            def measure(label, operation):
+                started = time.perf_counter()
+                value = operation()
+                bulk[label] = round((time.perf_counter() - started) * 1000, 2)
+                wait(.03)
+                return value
+            from modstudio.pages.remove_cups import RemoveCupsDialog
+            builder_runs = len(metrics["plan"])
+            if args.bulk_artwork:
+                from PySide6.QtGui import QIcon
+                def load_artwork():
+                    for key, item in editor.items.items():
+                        if editor.is_removable(editor.entries[key]):
+                            item.setIcon(0, QIcon(editor.artwork(str(args.bulk_artwork), 0, 48, None)))
+                measure("sample_artwork_ms", load_artwork)
+            dialog = measure("dialog_and_cached_artwork_ms", lambda: RemoveCupsDialog(editor))
+            measure("select_all_ms", dialog.select_visible.click)
+            measure("filter_ms", lambda: dialog.search.setText("Profile 01"))
+            bulk["selected_cups"] = len(dialog.selected)
+            bulk["cached_logos"] = sum(not item.icon(0).isNull() for item in dialog.league_rows.values())
+            measure("dependency_review_ms", dialog.show_review)
+            assert dialog.confirm.isEnabled()
+            dialog.close()
+            measure("stage_ms", lambda: editor.stage_removals(dialog.selected, bulk=True))
+            bulk["builder_runs_during_staging"] = len(metrics["plan"]) - builder_runs
+            measure("apply_ms", page.apply_button.click)
+            bulk["applied_cups"] = sum(not league.get("cup") for league in app.project.recipe["leagues"]
+                                      if not league.get("above"))
+            bulk["builder_runs_during_removal"] = len(metrics["plan"]) - builder_runs
         timer.stop()
         job_times = defaultdict(list)
         for stage, name, start, stop in jobs:
@@ -205,6 +240,8 @@ def main():
                       peak_workers={k: max(v) for k, v in active.items()},
                       calls_ms={k: stats(v) for k, v in metrics.items()},
                       jobs_ms={k: stats(v) for k, v in job_times.items()}, competing_overlap_ms=round(overlap, 2))
+        if bulk is not None:
+            result["bulk_removal"] = bulk
         print(json.dumps(result, indent=2))
         if args.json:
             args.json.write_text(json.dumps(result, indent=2), encoding="utf-8")

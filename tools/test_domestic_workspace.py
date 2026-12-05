@@ -106,10 +106,11 @@ def run():
            all(c.key not in editor.items for c in editor._legacy if not c.enabled))
         ok("Add Cup sits between Apply and More",
            page.actions.indexOf(page.add_cup) == page.actions.indexOf(page.apply_button) + 1
-           and page.actions.indexOf(page.more_button) == page.actions.indexOf(page.add_cup) + 1
+           and page.actions.indexOf(page.remove_cups) == page.actions.indexOf(page.add_cup) + 1
+           and page.actions.indexOf(page.more_button) == page.actions.indexOf(page.remove_cups) + 1
            and page.add_cup.objectName() == "primary")
         page.show_international()
-        ok("International has no Domestic Add Cup action", page.add_cup.isHidden())
+        ok("International has no Domestic creation or bulk removal actions", page.add_cup.isHidden() and page.remove_cups.isHidden())
         page.show_domestic()
         editor.search.setText("Supercopa")
         ok("search filters across both legacy and original competition leaves",
@@ -140,7 +141,7 @@ def run():
            editor.overview.isAncestorOf(editor.validation_status)
            and not hasattr(editor, "check") and editor._timer.isActive())
         ok("original can be opted in without being deletable or changing its identity",
-           page.remove_cup not in page.more_button.menu().actions()
+           not editor.remove_button.isVisible() and all(a.text() != "Remove Cup" for a in page.more_button.menu().actions())
            and editor.requests[ORIGINAL.code]["original"] == {"cid": 56, "reg": 68})
         ok("approved internal tabs present", [editor.tabs.tabText(i) for i in range(editor.tabs.count())] ==
            ["Basics", "Participants", "Rounds && Rules", "Calendar"])
@@ -166,7 +167,7 @@ def run():
         ok("single-leg returns have no date editor and show Not applicable",
            editor.round_controls[0][2] is None and editor.date_rows.cellWidget(0, 2).currentWidget().text() == "Not applicable"
            and editor.date_rows.isColumnHidden(2))
-        editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("regional"))
+        editor.draw_choice.choices["regional"].setChecked(True)
         complete(editor, queued)
         ok("regional setup requires club-region evidence", "Load a club-region map" in editor.summary.text())
         ok("draw validation changes retain round controls and do not rerun Builder",
@@ -236,7 +237,7 @@ def run():
         with patch.object(D.AddCupDialog, "exec", fill_dialog):
             page.add_cup.click()
         added = editor._active.code
-        ok("new cups have stable generated identities and are removable", page.remove_cup in page.more_button.menu().actions()
+        ok("new cups have stable generated identities and are removable", editor.remove_button.isVisible() and page.remove_cups.isEnabled()
            and added.startswith("FL_ADV_") and added != ORIGINAL.code)
         lower = next(item for item in editor.division_controls if item[0] == LOWER)
         lower[1].setChecked(True)
@@ -253,7 +254,7 @@ def run():
            editor.entry_controls[LOWER.source].maxVisibleItems() == 7)
         ok("participant capacity is visible and tracks selected divisions",
            "22 / 128 participants" in editor.participant_total.text() and "2 divisions" in editor.participant_total.text())
-        editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("shuffle"))
+        editor.draw_choice.choices["shuffle"].setChecked(True)
         editor.seed.setValue(42)
         editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
         rule_editor, first, second = editor.round_controls[0]
@@ -288,7 +289,7 @@ def run():
             editor.opt_in.setChecked(False)
         editor.tree.setCurrentItem(editor.items[("advanced", added)])
         with patch.object(D, "ask", return_value=True):
-            page.remove_cup.trigger()
+            editor.remove_button.click()
         page.apply_section(section)
         qa.processEvents()
         ok("restore and remove clear only the advanced configurations", "advanced_domestic_cups" not in app.project.recipe
@@ -326,7 +327,7 @@ def run():
            source in editor.items and editor.entries[source].title == "Fixture Legacy Cup")
         editor.select(editor.items[source], force=True)
         with patch.object(D, "ask", return_value=True):
-            page.remove_cup.trigger()
+            editor.remove_button.click()
         ok("removing an unapplied legacy cup removes its leaf and disables only that draft",
            source not in editor.items and not editor.legacy_cells(source)[1][0].isChecked())
         page.close()
@@ -438,14 +439,14 @@ def removal_and_picker():
             patch.object(D, "is_27", return_value=True):
         app, page, editor = controls(True)
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
-        ok("protected originals offer no Remove Cup button", not editor.removable())
+        ok("protected originals offer no Remove Cup button", not editor.removable() and editor.remove_button.isHidden())
         editor.tree.setCurrentItem(editor.items[key])
         before = deepcopy(app.project.recipe)
         with patch.object(D, "ask", return_value=False):
-            page.remove_cup.trigger()
+            editor.remove_button.click()
         ok("cancelling removal leaves the draft and recipe intact", key in editor.items and app.project.recipe == before)
         with patch.object(D, "ask", return_value=True):
-            page.remove_cup.trigger()
+            editor.remove_button.click()
         ok("removing a saved Classic cup removes its leaf immediately and stages the change",
            key not in editor.items and app.project.recipe == before and page.apply_button.isEnabled())
         page.discard_button.click()
@@ -453,7 +454,7 @@ def removal_and_picker():
         ok("discard restores the removed cup", key in editor.items and app.project.recipe == before)
         editor.tree.setCurrentItem(editor.items[key])
         with patch.object(D, "ask", return_value=True):
-            page.remove_cup.trigger()
+            editor.remove_button.click()
         page.apply_button.click()
         qa.processEvents()
         saved = app.project.recipe["game_cups"][0]
@@ -475,10 +476,11 @@ def removal_and_picker():
             dialog.type_options["league"].click()
             ok("associated divisions are ordered by sporting tier with logos and club counts",
                dialog.host.itemData(0) == top.source and dialog.host.itemData(1) == lower.source
-               and dialog.host.itemText(0).endswith("D1 · 16 clubs")
-               and dialog.host.itemText(1).endswith("D2 · 12 clubs")
+               and dialog.host.itemData(0, D.DIVISION_DETAIL) == "D1 · 16 clubs"
+               and dialog.host.itemData(1, D.DIVISION_DETAIL) == "D2 · 12 clubs"
+               and dialog.host.itemText(0) == "Liga de Primera" and "\u00b7" not in dialog.host.itemText(1)
                and not dialog.host.itemIcon(0).isNull() and not dialog.host.itemIcon(1).isNull()
-               and dialog.host.maxVisibleItems() == 7)
+               and dialog.host.maxVisibleItems() == 5)
             dialog.name.setText("Manual competition name")
             dialog.host.setCurrentIndex(1)
             dialog.format_mode.setCurrentIndex(dialog.format_mode.findData("legacy:league"))
@@ -494,21 +496,94 @@ def removal_and_picker():
         alpha.pop("supercup")
         alpha["europe"] = [[0, 2]]
         app.project.touch()
-        qa.processEvents()
+        QTest.qWait(35)
         editor.tree.setCurrentItem(editor.items[("ours", "Alpha", 0)])
         with patch.object(D, "error") as blocked:
-            page.remove_cup.trigger()
+            editor.remove_button.click()
         ok("National Cup Winner allocation blocks removal and keeps the cup and qualification",
            blocked.called and "Continental Qualification" in blocked.call_args.args[-1]
            and alpha["cup"] and alpha["europe"] == [[0, 2]])
         alpha.pop("europe")
-        with patch.object(D, "ask", return_value=True):
-            page.remove_cup.trigger()
+        with patch.object(D, "ask", return_value=True), patch.object(D, "error", side_effect=lambda *args: (_ for _ in ()).throw(AssertionError(args[-1]))):
+            editor.remove_button.click()
         alpha["europe"] = [[0, 2]]
         page.apply_button.click()
         ok("Apply rechecks dependencies added after staging a removal",
            alpha["cup"] and alpha["europe"] == [[0, 2]]
            and "Continental Qualification" in page.sections[1]["message"].text())
+        page.close()
+
+
+def bulk_cup_removal():
+    with patch.object(D, "domestic_catalog", return_value=([TOP], [ORIGINAL, replace(SUPER, kind="super")], {1: "Chile"})), \
+            patch.object(D.B, "game_tops", return_value=[(1, "Game Top", False)]), \
+            patch.object(D, "is_27", return_value=True):
+        app, page, editor = controls(True)
+        alpha = app.project.recipe["leagues"][0]
+        app.project.confeds["Chile"] = 4
+        app.project.confeds["Fiji"] = 7
+        alpha["country"] = "Chile"
+        app.project.recipe["leagues"].append({"name": "Fiji Premier", "country": "Fiji", "clubs": 12, "cup": True})
+        app.project._forget()
+        app.project.changed.emit()
+        QTest.qWait(35)
+        editor = page.domestic_section["editor"]
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        editor.opt_in.setChecked(True)
+        editor._timer.stop()
+        national, supercup = ("ours", "Alpha", 0), ("ours", "Alpha", 1)
+        game, fiji = ("game", 1, 0), ("ours", "Fiji Premier", 0)
+        dialog = D.RemoveCupsDialog(editor)
+        ok("selector shows Original/Ours and NC/LC/SC without changing customized original ownership",
+           [editor.items[key].text(1) for key in (ORIGINAL.key, game, SUPER.key)] == ["NC", "LC", "SC"]
+           and [editor.items[key].text(2) for key in (ORIGINAL.key, game)] == ["Original", "Ours"]
+           and ORIGINAL.key not in dialog.league_rows
+           and dialog.league_rows[game].parent().parent() is not dialog.league_rows[fiji].parent().parent())
+        country = dialog.league_rows[national].parent()
+        dialog.league_rows[national].setCheckState(0, D.Qt.Checked)
+        ok("checking a cup produces a partial country and continent selection",
+           country.checkState(0) == D.Qt.PartiallyChecked and country.parent().checkState(0) == D.Qt.PartiallyChecked)
+        dialog.search.setText("Fiji")
+        ok("search keeps hidden selections and reports them", national in dialog.selected and "Hidden by search: 1" in dialog.counter.text())
+        dialog.select_visible.click()
+        ok("Select All includes hidden cups and completes country selection",
+           {national, supercup, game, fiji} <= dialog.selected and country.checkState(0) == D.Qt.Checked)
+        dialog.close()
+        with patch.object(D, "ask", return_value=True):
+            editor.opt_in.setChecked(False)
+        editor._timer.stop()
+        batch = {national, supercup, game, fiji}
+        before = deepcopy(app.project.recipe)
+        alpha["europe"] = [[0, 2]]
+        with patch.object(D, "error") as blocked:
+            editor.stage_removals(batch, bulk=True)
+        ok("a blocked dependency prevents staging the entire batch",
+           blocked.called and batch <= editor.items.keys() and not editor.bulk_sources)
+        alpha.pop("europe")
+        editor.stage_removals(batch, bulk=True)
+        ok("bulk removal is staged across both Classic owners without a plan request",
+           not (batch & editor.items.keys()) and app.project.recipe == before
+           and page.current_section() is page.domestic_section and not editor._timer.isActive())
+        page.discard_button.click()
+        QTest.qWait(35)
+        editor = page.domestic_section["editor"]
+        ok("Discard restores the entire bulk staging transaction", batch <= editor.items.keys())
+        editor.stage_removals(batch, bulk=True)
+        alpha["europe"] = [[0, 2]]
+        page.apply_button.click()
+        ok("Apply rechecks the entire batch and leaves the recipe unchanged on failure",
+           app.project.recipe["game_cups"] == before["game_cups"] and alpha["cup"]
+           and "Continental Qualification" in page.domestic_section["message"].text())
+        alpha.pop("europe")
+        page.apply_button.click()
+        QTest.qWait(35)
+        after = deepcopy(app.project.recipe)
+        ok("one Apply removes a National Cup with its selected Super Cup and all other selections",
+           not after["leagues"][0].get("cup") and not after["leagues"][0].get("supercup")
+           and after["game_cups"][0].get("league_cup") is False
+           and not after["leagues"][-1].get("cup"))
+        ok("one Undo and Redo restore the entire batch", app.project.undo() and app.project.recipe == before
+           and app.project.redo() and app.project.recipe == after)
         page.close()
 
 
@@ -672,6 +747,7 @@ if __name__ == "__main__":
     run()
     transitions()
     removal_and_picker()
+    bulk_cup_removal()
     bulk_round_rules()
     worker_shutdown()
     initialization()

@@ -35,14 +35,21 @@ def settle(editor):
 def capture(window, output, dialog=None, *, popup=None, anchor=None):
     QTest.qWait(200)
     image = window.grab()
+    origin = QPoint()
     if dialog:
         overlay = dialog.grab()
         painter = QPainter(image)
-        painter.drawPixmap((image.width() - overlay.width()) // 2, (image.height() - overlay.height()) // 2, overlay)
+        origin = QPoint((image.width() - overlay.width()) // 2, (image.height() - overlay.height()) // 2)
+        painter.drawPixmap(origin, overlay)
         painter.end()
     if popup:
         painter = QPainter(image)
-        position = window.mapFromGlobal(anchor.mapToGlobal(QPoint(0, anchor.height())))
+        if anchor is None:
+            position = window.mapFromGlobal(popup.mapToGlobal(QPoint()))
+        else:
+            position = origin + (dialog or window).mapFromGlobal(anchor.mapToGlobal(QPoint(0, anchor.height())))
+        position.setX(max(0, min(position.x(), image.width() - popup.width())))
+        position.setY(max(0, min(position.y(), image.height() - popup.height())))
         painter.drawPixmap(position, popup.grab())
         painter.end()
     if not image.save(str(output)):
@@ -84,7 +91,7 @@ def main():
                 project.recipe = dict(world="Domestic UI fixture", leagues=[
                     dict(name="Primera B", country="Chile", above="67", clubs=12, legs=2,
                          **({"logo": missing} if retained else {})),
-                    dict(name="Fiji Premier League", country="Fiji", clubs=8, legs=2, cup=True,
+                    dict(name="Fiji Premier League", country="Fiji", clubs=8, legs=2, cup=True, supercup=True,
                          **({"cup_logo": missing} if retained else {})),
                     dict(name="New Zealand National League", country="New Zealand", clubs=8, legs=2, cup=True),
                 ], advanced_domestic_cups=[dict(kind="national", code="CHILE_D1_CUP", original={"cid": 56, "reg": 68},
@@ -180,6 +187,37 @@ def main():
                 dialog = D.AddCupDialog(editor, editor.creation_catalog())
                 show_dialog(window, dialog, args.output, args.imported_artwork)
                 verify_fa_transitions(page, window, args.output, args.imported_artwork)
+                editor.tree.setCurrentItem(editor.items[("original", 56)])
+                if not editor.opt_in.isChecked():
+                    editor.opt_in.setChecked(True)
+                editor.mode.choices["flexible"].setChecked(True)
+                editor.tabs.setCurrentIndex(0)
+                for method in ("seeded", "shuffle", "regional"):
+                    editor.draw_choice.choices[method].setChecked(True)
+                    qa.processEvents()
+                    editor.tabs.currentWidget().ensureWidgetVisible(editor.draw_choice)
+                    capture(window, args.output / f"draw-{method}.png")
+                editor.tree.setCurrentItem(editor.items[("ours", "Fiji Premier League", 0)])
+                menu = page.more_button.menu()
+                assert all("remove" not in action.text().lower() for action in menu.actions())
+                menu.popup(page.more_button.mapToGlobal(QPoint(0, page.more_button.height())))
+                capture(window, args.output / "domestic-more.png", popup=menu, anchor=page.more_button)
+                menu.hide()
+                from modstudio.pages.remove_cups import RemoveCupsDialog
+                removal = RemoveCupsDialog(editor)
+                removal.show()
+                fiji = removal.league_rows[("ours", "Fiji Premier League", 0)]
+                key = ("ours", "Fiji Premier League", 1)
+                if key in removal.league_rows:
+                    fiji.setCheckState(0, D.Qt.Checked)
+                    capture(window, args.output / "remove-cups-partial.png", removal)
+                removal.select_visible.click()
+                capture(window, args.output / "remove-cups-all.png", removal)
+                removal.search.setText("Fiji")
+                capture(window, args.output / "remove-cups-filtered.png", removal)
+                removal.show_review()
+                capture(window, args.output / "remove-cups-review.png", removal)
+                removal.close()
                 page.discard_section(page.domestic_section)
                 editor = page.domestic_section["editor"]
                 classic = editor.items[("ours", "Fiji Premier League", 0)]

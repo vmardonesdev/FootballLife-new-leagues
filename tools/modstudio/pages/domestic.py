@@ -5,7 +5,7 @@ import json
 import os
 
 from PySide6.QtCore import QSignalBlocker, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStackedWidget,
                                QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
@@ -28,7 +28,8 @@ from ..project import is_27
 from ..ui import ask, error, hint, pick_file, row, run_job
 from .builder import PictureField, pixmap, world_copy
 from .cup_editors import CupConflict, GameCupsEditor, OurCupsEditor, cup_removal_problem
-from .domestic_widgets import (BEST_PLACED_HELP, AddCupDialog, ClubSelection, CupDate, CupFlow, CupMetrics, FormatPicker, RoundRuleEditor, choice,
+from .remove_cups import RemoveCupsDialog
+from .domestic_widgets import (BEST_PLACED_HELP, DIVISION_DETAIL, AddCupDialog, ClubSelection, CupDate, CupFlow, CupMetrics, FormatPicker, RoundRuleEditor, choice,
                                format_capacity, round_name, facts_grid)
 
 
@@ -36,6 +37,7 @@ ROUNDS_TAB, CALENDAR_TAB = 2, 3
 PROMOTION_PLAYOFF_FORMAT = 4  # stock D2 promotion regulations in England, Spain and Italy
 CONTINENT_NAMES = dict(CONTINENTS)
 LEGACY_TYPES = {"game": ("league", "super"), "ours": ("national", "super", "league")}
+CUP_TAGS = {"national": "NC", "league": "LC", "super": "SC"}
 CUP_NAMES = {"national": "National Cup", "league": "League Cup", "super": "Super Cup"}
 PENDING = "Live compatibility pending · Build disabled"
 FL26 = "Advanced domestic formats require FL27. Classic cups are available in FL26."
@@ -137,7 +139,7 @@ def domestic_catalog(project):
                 national, supercup = stock_roles[region]
                 supported = region in top_regions and code.endswith("_CUP") and national == reg
                 if cid not in by_cid or supported:
-                    role = "national" if national == reg else "super" if supercup == reg else ""
+                    role = "national" if national == reg else "super" if supercup == reg else "league"
                     sources = stock_divisions(cup_entries.get(cid, ()), regional_members[region]) if supported else ()
                     by_cid[cid] = Competition(("original", cid), title or code, country, conf, cid, reg, code, supported,
                                               kind=role, stock_sources=sources)
@@ -195,11 +197,12 @@ def preview_arrivals(plan, sources):
 
 class DomesticEditor(QWidget):
     changed = Signal()
+    artwork_changed = Signal()
     requires_tables = False
     editor_fields = ("tabs", "original_logo", "mode", "participants", "division_controls", "entry_controls", "division_logos",
                      "group_boxes", "round_cards", "round_names", "group_total", "date_rows", "group_date_rows", "calendar_diagnostic",
                      "_round_plan", "_round_signature", "round_controls", "draw_choice", "seed", "seed_label",
-                     "load_regions", "region_note", "draw_note", "participant_total", "structure_diagnostic", "capacity_bar",
+                     "load_regions", "region_note", "participant_total", "structure_diagnostic", "capacity_bar",
                      "calendar_facts", "group_facts", "group_status", "knockout_section", "knockout_note", "participant_help", "default_rules", "apply_defaults")
 
     @staticmethod
@@ -217,6 +220,7 @@ class DomesticEditor(QWidget):
         self.baseline = advanced_requests(project.recipe)
         self.requests = deepcopy(self.baseline)
         self._added_countries = {}
+        self.bulk_sources = set()
         self.identity_base = deepcopy((project.recipe.get("edits") or {}).get("competitions") or {})
         self.identities = deepcopy(self.identity_base)
         self.divisions, self.originals, self.game_countries = domestic_catalog(project)
@@ -260,10 +264,19 @@ class DomesticEditor(QWidget):
         nav.addWidget(self.search)
         self.tree = QTreeWidget(headerHidden=True, rootIsDecorated=True, uniformRowHeights=True)
         self.tree.setIconSize(QSize(22, 20))
+        self.tree.setColumnCount(3)
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(22)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        for column in (1, 2):
+            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        self.tree.setTextElideMode(Qt.ElideRight)
         self.tree.currentItemChanged.connect(self.select)
         nav.addWidget(self.tree, 1)
+        nav.addWidget(hint(_("NC — National Cup  ·  LC — League Cup") + "\n" + _("SC — Super Cup")))
         self.splitter.addWidget(left)
-        left.setMinimumWidth(140)
+        left.setMinimumWidth(180)
         self.right = QWidget()
         self.right.setMinimumWidth(280)
         center = QVBoxLayout(self.right)
@@ -290,6 +303,10 @@ class DomesticEditor(QWidget):
         center.addWidget(header)
         self.detail = QVBoxLayout()
         center.addLayout(self.detail, 1)
+        self.remove_button = QPushButton(_("Remove"), objectName="danger")
+        self.remove_button.clicked.connect(self.remove_competition)
+        center.addWidget(row("stretch", self.remove_button, stretch=False))
+        self.remove_button.hide()
         self.splitter.addWidget(self.right)
         self.overview = QScrollArea(widgetResizable=True)
         self.overview.setFrameShape(QScrollArea.NoFrame)
@@ -381,6 +398,7 @@ class DomesticEditor(QWidget):
             self.entries[entry.key] = entry
             item = self.items[entry.key]
             item.setText(0, entry.title)
+            item.setToolTip(0, entry.title)
             if not entry.logo:
                 item.setIcon(0, QIcon())
         self.update_artwork()
@@ -402,7 +420,7 @@ class DomesticEditor(QWidget):
             country = self._added_countries.get(code, "")
             added.append(Competition(("advanced", code), settings.get("name", code), country,
                                      self.project.confeds.get(country, first.conf if first else 0),
-                                     code=code, logo=settings.get("logo")))
+                                     code=code, logo=settings.get("logo"), kind=settings.get("kind", "")))
         originals = [replace(c, title=self.identities.get(str(c.cid), {}).get("name") or c.title,
                              logo=self.identities.get(str(c.cid), {}).get("logo")) for c in self.originals]
         leaves = [*originals, *(c for c in self._legacy if c.enabled), *added]
@@ -422,13 +440,22 @@ class DomesticEditor(QWidget):
                 group = (conf, country)
                 if group not in countries:
                     countries[group] = QTreeWidgetItem(branches[conf], [_(country or "Country unavailable")])
-                item = QTreeWidgetItem(countries[group], [entry.title])
+                kind = self.competition_kind(entry)
+                original = entry.key[0] == "original"
+                origin = _("Original") if original else _("Ours")
+                item = QTreeWidgetItem(countries[group], [entry.title, CUP_TAGS.get(kind, "—"), origin])
+                for column in (1, 2):
+                    item.setTextAlignment(column, Qt.AlignCenter)
+                    item.setForeground(column, QColor(theme.SUBTLE))
+                item.setToolTip(1, _(CUP_NAMES.get(kind, "Domestic Cup")))
+                item.setToolTip(2, _("Shipped game competition") if original else _("Added or generated through Mod Studio"))
                 item.setData(0, Qt.UserRole, entry.key)
-                item.setToolTip(0, entry.code or entry.title)
+                item.setToolTip(0, entry.title)
                 self.entries[entry.key], self.items[entry.key] = entry, item
             self.tree.expandAll()
             item = self.items.get(key) or next(iter(self.items.values()), None)
             self.tree.setCurrentItem(item)
+        self.can_remove = any(self.is_removable(entry) for entry in leaves)
         self.country_items = countries
         self.filter_tree(self.search.text())
         self.request_artwork()
@@ -455,6 +482,7 @@ class DomesticEditor(QWidget):
         flag = icons.get((country, 0), QIcon())
         self.heading_flag.setPixmap(flag.pixmap(22, 16))
         self.heading_flag.setVisible(not flag.isNull())
+        self.artwork_changed.emit()
 
     def artwork(self, path, cid, size, cache, *, then=None):
         if path:
@@ -484,6 +512,7 @@ class DomesticEditor(QWidget):
         if logo is not None and self._active:
             art = self.artwork(self._active.logo, self._active.cid, 40, cache)
             logo.view.setPixmap(art if art is not None else QPixmap())
+        self.artwork_changed.emit()
 
     def update_division_artwork(self, cache):
         for (division, _checked, _top), label in zip(self.division_controls, self.division_logos):
@@ -577,6 +606,7 @@ class DomesticEditor(QWidget):
             with theme.quiet(self.right):
                 self.mount_advanced(entry, tab)
             self.update_division_artwork(league_artwork.for_game(getattr(self.project.app, "game", None)))
+        self.remove_button.setVisible(self.removable())
         self.update_summary()
         self.page.domestic_selection_changed()
 
@@ -606,7 +636,6 @@ class DomesticEditor(QWidget):
             form.addRow(_(label), widget)
             widget.setEnabled(original.isEnabled())
             widget.setToolTip(original.toolTip())
-        self.add_remove_action(form)
         name.textChanged.connect(cells[1].setText)
         name.textChanged.connect(lambda value: self.update_legacy_label(entry.key, value, logo.path))
 
@@ -623,7 +652,10 @@ class DomesticEditor(QWidget):
         if self.fl27 and kind != "super":
             mode.addRow(hint(_("Advanced conversion is unavailable for generated Classic cups. This cup keeps its existing identity and registration.")))
         self.identity_section(top, entry.code, entry.cid, entry.reg)
-        self.detail.addWidget(holder, 1)
+        scroll = QScrollArea(widgetResizable=True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(holder)
+        self.detail.addWidget(scroll, 1)
 
     def update_legacy_label(self, key, name, logo):
         entry = self.entries[key]
@@ -631,6 +663,7 @@ class DomesticEditor(QWidget):
         default = self.legacy_name(key)
         self.entries[key] = self._active = replace(entry, title=name.strip() or default, logo=logo)
         item.setText(0, self._active.title)
+        item.setToolTip(0, self._active.title)
         art = self.artwork(logo, entry.cid, 48, league_artwork.for_game(getattr(self.project.app, "game", None)))
         item.setIcon(0, QIcon(art) if art is not None else QIcon())
         self.update_heading(self._active, item)
@@ -649,7 +682,7 @@ class DomesticEditor(QWidget):
             self.splitter.setSizes(view["sizes"])
 
     def dirty_keys(self):
-        return self.changed_requests() | {("identity", cid) for cid in self.changed_identities()}
+        return self.changed_requests() | {("identity", cid) for cid in self.changed_identities()} | self.bulk_sources
 
     def changed_requests(self):
         return {code for code in self.baseline.keys() | self.requests.keys()
@@ -662,10 +695,21 @@ class DomesticEditor(QWidget):
     def draft(self):
         return {"view": self.view_state(), "base": self.base, "baseline": deepcopy(self.baseline),
                 "requests": deepcopy(self.requests), "identity_base": deepcopy(self.identity_base),
-                "identities": deepcopy(self.identities), "added_countries": dict(self._added_countries)}
+                "identities": deepcopy(self.identities), "added_countries": dict(self._added_countries),
+                "bulk_sources": set(self.bulk_sources)}
+
+    def can_rebase(self, recipe):
+        return (self.baseline == advanced_requests(recipe)
+                and self.identity_base == ((recipe.get("edits") or {}).get("competitions") or {}))
+
+    def accept_applied(self):
+        self.baseline = deepcopy(self.requests)
+        self.identity_base = deepcopy(self.identities)
+        self.bulk_sources.clear()
 
     def restore_draft(self, draft):
         self._added_countries = dict(draft.get("added_countries", {}))
+        self.bulk_sources = set(draft.get("bulk_sources", ()))
         self.base, self.baseline = draft["base"], deepcopy(draft["baseline"])
         self.requests = deepcopy(draft["requests"])
         self.identity_base, self.identities = deepcopy(draft["identity_base"]), deepcopy(draft["identities"])
@@ -1071,45 +1115,141 @@ class DomesticEditor(QWidget):
         self.search.clear()
         self.fill_tree(key)
 
-    def add_remove_action(self, form):
-        if self.removable():
-            remove = QPushButton(_("Remove Cup"), objectName="danger")
-            remove.clicked.connect(self.remove_competition)
-            form.addRow(row(remove))
+    @staticmethod
+    def competition_kind(entry):
+        source = entry.key[0]
+        return LEGACY_TYPES[source][entry.key[2]] if source in LEGACY_TYPES else (
+            entry.kind or ("national" if entry.can_customize else ""))
+
+    def is_removable(self, entry):
+        if entry.key[0] == "advanced":
+            return not self.requests.get(entry.code, {}).get("original")
+        return entry.key[0] in LEGACY_TYPES and entry.enabled
 
     def removable(self):
-        entry = self._active
-        if not entry:
-            return False
-        if entry.key[0] == "advanced":
-            return not self.requests[entry.code].get("original")
-        if entry.key[0] in LEGACY_TYPES and self.active_legacy:
-            _section, cells = self.legacy_cells(entry.key)
-            return bool(cells and cells[0].isChecked())
-        return False
+        return bool(self._active and self.is_removable(self._active))
+
+    def country_search(self, query):
+        return lambda country: query in country_text(country or "")
+
+    def removal_problem(self, keys):
+        recipe = self.project.recipe
+        leagues = {row["name"]: row for row in recipe.get("leagues", ())}
+        section = self.page.sections[1]
+        mounted = dict.get(section, "editor")
+        owed = section["owed"]
+        draft = owed[1] if owed else None
+        state = mounted.state() if mounted is not None else draft["state"] if draft else {}
+        for key in self.entries:
+            if key not in keys:
+                continue
+            entry = self.entries[key]
+            if not self.is_removable(entry):
+                return _("Original competitions are protected.")
+            if key[0] not in LEGACY_TYPES:
+                continue
+            if problem := cup_removal_problem(recipe, key, removing=keys, leagues=leagues):
+                return f"{entry.title}: {problem}"
+            if key[0] == "ours" and key[2] == 0:
+                sibling = ("ours", key[1], 1)
+                if state.get(key[1], (False,) * 4)[3] and sibling not in keys:
+                    return f"{entry.title}: " + _("Remove the associated Super Cup first.")
+        if set(keys) - self.entries.keys():
+            return _("The available competitions changed. Select the cups again.")
+        return ""
 
     def remove_competition(self):
-        entry = self._active
         if not self.removable():
             return
-        if entry.key[0] in LEGACY_TYPES and (problem := cup_removal_problem(self.project.recipe, entry.key)):
+        key = self._active.key
+        if problem := self.removal_problem({key}):
             error(self, _("Remove Cup"), problem)
             return
-        if entry.key[0] == "ours" and entry.key[2] == 0:
-            _section, super_cells = self.legacy_cells(("ours", entry.key[1], 1))
-            if super_cells and super_cells[0].isChecked():
-                error(self, _("Remove Cup"), _("Remove the associated Super Cup first."))
-                return
-        if ask(self, _("Remove Cup"), _("Remove %s from this world? The change takes effect when you Apply.") % entry.title):
-            if entry.key[0] == "advanced":
-                del self.requests[entry.code]
-                self._added_countries.pop(entry.code, None)
-                self.fill_tree()
-                self.edited()
+        if ask(self, _("Remove Cup"), _("Remove %s from this world? The change takes effect when you Apply.") % self._active.title):
+            self.stage_removals({key})
+
+    def remove_cups(self):
+        dialog = RemoveCupsDialog(self)
+        self.project.changed.connect(dialog.reject)
+        try:
+            accepted = dialog.exec()
+        finally:
+            self.project.changed.disconnect(dialog.reject)
+            dialog.deleteLater()
+        if accepted:
+            self.stage_removals(dialog.selected, bulk=True)
+
+    def stage_removals(self, keys, *, bulk=False):
+        if not keys:
+            return
+        if problem := self.removal_problem(keys):
+            error(self, _("Remove Cups"), problem)
+            return
+        indexes = {}
+        advanced = False
+        # Resolve every legacy target before editing any draft.
+        legacy = []
+        for key in keys:
+            if key[0] in LEGACY_TYPES:
+                source, host, role = key
+                if source not in indexes:
+                    editor = self.page.sections[source == "ours"]["editor"]
+                    indexes[source] = dict(zip(editor.keys(), editor.rows)) if editor is not None else {}
+                row_data = indexes[source].get(host)
+                control = ((row_data[1][role * 3] if source == "ours" else row_data[1 + role * 3])
+                           if row_data else None)
+                if control is None or not control.isChecked():
+                    error(self, _("Remove Cups"), _("The available competitions changed. Select the cups again."))
+                    return
+                legacy.append(control)
+        if bulk:
+            self.bulk_sources.update(key[0] for key in keys)
+        for key in keys:
+            if key[0] == "advanced":
+                advanced = True
+                del self.requests[key[1]]
+                self._added_countries.pop(key[1], None)
+        for control in legacy:
+            if bulk:
+                with QSignalBlocker(control):
+                    control.setChecked(False)
             else:
-                _section, cells = self.legacy_cells(entry.key)
-                cells[0].setChecked(False)
-                self.refresh_legacy(self.active_legacy)
+                control.setChecked(False)
+        for source in indexes:
+            section = self.page.sections[0 if source == "game" else 1]
+            self.page.update_section(section)
+        self._legacy = list(self.legacy_rows())
+        self.remove_tree_entries(keys)
+        if advanced:
+            self.edited()
+        else:
+            self.changed.emit()
+
+    def remove_tree_entries(self, keys):
+        was_selected = self._active and self._active.key in keys
+        with QSignalBlocker(self.tree):
+            for key in keys:
+                item = self.items.pop(key)
+                self.entries.pop(key)
+                country = item.parent()
+                country.removeChild(item)
+            for address, country in tuple(self.country_items.items()):
+                if not country.childCount():
+                    continent = country.parent()
+                    continent.removeChild(country)
+                    self.country_items.pop(address)
+                    if not continent.childCount():
+                        self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(continent))
+            self.filter_tree(self.search.text())
+            if was_selected:
+                first = next((item for item in self.items.values() if not item.isHidden()), None)
+                self.tree.setCurrentItem(first)
+        self.can_add = bool(self.creation_catalog())
+        self.can_remove = any(self.is_removable(entry) for entry in self.entries.values())
+        if was_selected:
+            self.select(self.tree.currentItem(), force=True)
+        else:
+            self.page.domestic_selection_changed()
 
     def customize(self, enabled):
         entry = self._active
@@ -1174,7 +1314,6 @@ class DomesticEditor(QWidget):
             icon = self.items[entry.key].icon(0).pixmap(40, 40)
             logo.view.setPixmap(icon)
         details.addRow(_("Logo"), logo)
-        self.add_remove_action(details)
         identity = request.get("original") or {"cid": entry.cid, "reg": entry.reg}
         mode_form = self.section_card(general, "Format mode")
         mode_form.addRow(QLabel(_("Advanced format") if request and self.fl27 else _("Original format"),
@@ -1315,31 +1454,29 @@ class DomesticEditor(QWidget):
         self.section(general, "Draw settings")
         if mode != "groups":
             settings = request.get("draw") or {"method": "seeded"}
-            self.draw_choice = QComboBox()
-            self.draw_choice.addItem(_("Seeded"), "seeded")
-            self.draw_choice.addItem(_("Random"), "shuffle")
-            self.draw_choice.addItem(_("Regional"), "regional")
-            self.draw_choice.setMaximumWidth(180)
-            self.draw_choice.setCurrentIndex(self.draw_choice.findData(settings["method"]))
+            options = (
+                ("seeded", "Seeded", "Uses selected division order, then club ID for All Teams or previous standings for Best Placed Teams. The bracket gives byes to earlier positions, with advancing clubs ahead of new arrivals. There is no additional strength ranking."),
+                ("shuffle", "Random", "Shuffles clubs within each entry round before the bracket assigns byes. The same draw number and club IDs reproduce the same order, even in a new edition."),
+                ("regional", "Regional", "Pairs opening-round clubs within their region. In an odd region its first club takes a bye. Missing assignments or too few same-region pairs invalidate the draw. Later rounds follow the bracket."),
+            )
+            self.draw_choice = FormatPicker(settings["method"], options)
             self.seed = QSpinBox(minimum=-2147483648, maximum=2147483647, value=settings.get("seed", 0))
             self.seed.setMaximumWidth(135)
-            self.draw_choice.currentIndexChanged.connect(self.draw_changed)
+            self.draw_choice.changed.connect(self.draw_changed)
             self.seed.valueChanged.connect(self.draw_changed)
-            general.addRow(_("Draw"), self.draw_choice)
-            self.seed_label = QLabel(_("Shuffle seed"))
+            general.addRow(self.draw_choice)
+            self.seed_label = QLabel(_("Draw number"))
+            self.seed.setToolTip(_("The same draw can be reconstructed from this number and the same clubs. Live save recovery is pending."))
             general.addRow(self.seed_label, self.seed)
             self.load_regions = QPushButton(_("Load club regions..."))
             self.load_regions.clicked.connect(self.import_regions)
             self.region_note = hint("")
             self.region_note.setWordWrap(True)
-            self.draw_note = hint("")
-            self.draw_note.setWordWrap(True)
-            general.addRow(self.draw_note)
-            general.addRow(self.load_regions)
+            general.addRow(row(self.load_regions))
             general.addRow(self.region_note)
             self.show_regions(settings)
         else:
-            general.addRow(hint(_("Groups use deterministic division order. Knockout seeds follow group finishing positions.")))
+            general.addRow(hint(_("Group allocation uses the selected division and club order. Knockout pairings use group finish position, then group order. These stages have fixed draw rules.")))
         self.identity_section(general, entry.code, identity["cid"], identity["reg"])
         self.fill_participants()
         self.tabs.currentChanged.connect(self.load_round_tab)
@@ -1408,6 +1545,7 @@ class DomesticEditor(QWidget):
             title = request.get("name") or entry.code
             self.entries[entry.key] = self._active = replace(entry, title=title, logo=request.get("logo"))
             self.items[entry.key].setText(0, title)
+            self.items[entry.key].setToolTip(0, title)
             if name == "logo":
                 art = self.artwork(value, entry.cid, 48, league_artwork.for_game(getattr(self.project.app, "game", None)))
                 self.items[entry.key].setIcon(0, QIcon(art) if art is not None else QIcon())
@@ -1431,6 +1569,7 @@ class DomesticEditor(QWidget):
         self.entries[entry.key] = self._active = replace(entry, title=existing.get("name") or original.title,
                                                         logo=existing.get("logo"))
         self.items[entry.key].setText(0, self._active.title)
+        self.items[entry.key].setToolTip(0, self._active.title)
         self.items[entry.key].setIcon(0, QIcon())
         self.update_artwork()
         self.changed.emit()
@@ -1813,11 +1952,6 @@ class DomesticEditor(QWidget):
         self.seed.setVisible(method == "shuffle")
         self.seed_label.setVisible(method == "shuffle")
         self.load_regions.setVisible(method == "regional")
-        self.draw_note.setText(_({
-            "seeded": "Uses the participant order to seed the bracket and allocate byes.",
-            "shuffle": "The same seed repeats the draw for the same field.",
-            "regional": "Opening ties pair clubs within the same region. Later rounds use the bracket.",
-        }[method]))
         count = len(settings.get("regions") or {})
         self.region_note.setText(_("%d club regions loaded. The selected edition is checked again before drawing.") % count
                                  if count else _("A regional opening needs a JSON map of club IDs to region names."))

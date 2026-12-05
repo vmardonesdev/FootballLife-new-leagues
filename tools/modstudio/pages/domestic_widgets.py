@@ -1,10 +1,10 @@
 """Controls and planner presentation for the Domestic workspace."""
 
 from PySide6.QtCore import QSize, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QColor, QIcon, QPalette
 from shiboken6 import isValid
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialogButtonBox, QFormLayout, QGridLayout,
-                               QFrame, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QSpinBox, QStyle, QToolButton,
+                               QFrame, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QSpinBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolButton,
                                QVBoxLayout, QWidget)
 
 from ..country_picker import CountryChoice, CountryPicker
@@ -41,13 +41,13 @@ def round_name(index, rounds):
 class FormatPicker(QWidget):
     changed = Signal(str)
 
-    def __init__(self, current):
+    def __init__(self, current, options=FORMATS):
         super().__init__()
         self.choices = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         group = QButtonGroup(self)
-        for key, title, description in FORMATS:
+        for key, title, description in options:
             panel = QFrame(objectName="bluecard" if key == current else "card")
             copy = QVBoxLayout(panel)
             copy.setContentsMargins(9, 5, 9, 5)
@@ -59,7 +59,8 @@ class FormatPicker(QWidget):
             label = hint(_(description))
             label.setWordWrap(True)
             copy.addWidget(label)
-            copy.addWidget(hint(_("Offline ceiling · %d clubs") % format_capacity(key)))
+            if options is FORMATS:
+                copy.addWidget(hint(_("Offline ceiling · %d clubs") % format_capacity(key)))
             layout.addWidget(panel)
             button.toggled.connect(lambda selected, card=panel: self.highlight(card, selected))
             button.toggled.connect(lambda selected, k=key: self.changed.emit(k) if selected else None)
@@ -86,8 +87,8 @@ def choice(values, selected):
     return box
 
 
-def bound_popup(box):
-    box.setMaxVisibleItems(7)
+def bound_popup(box, rows=7):
+    box.setMaxVisibleItems(rows)
     box.setStyleSheet("QComboBox { combobox-popup: 0; }")
 
 
@@ -263,6 +264,39 @@ def facts_grid(titles, columns=2):
     return panel, values
 
 
+DIVISION_DETAIL = Qt.UserRole + 1
+
+
+class AssociatedDivisionDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        size.setHeight(max(45, option.fontMetrics.height() * 2 + 9))
+        return size
+
+    def paint(self, painter, option, index):
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        name, icon = item.text, QIcon(index.data(Qt.DecorationRole) or QIcon())
+        item.text, item.icon = "", QIcon()
+        self.parent().style().drawControl(QStyle.CE_ItemViewItem, item, painter, item.widget)
+        portrait = option.rect.adjusted(7, 0, 0, 0)
+        portrait.setWidth(30)
+        pixmap = icon.pixmap(QSize(30, 30))
+        painter.drawPixmap(portrait.center() - pixmap.rect().center(), pixmap)
+        painter.save()
+        text = option.rect.adjusted(45, 3, -7, -3)
+        selected = bool(option.state & QStyle.State_Selected)
+        painter.setPen(item.palette.color(QPalette.HighlightedText if selected else QPalette.Text))
+        fm = option.fontMetrics
+        painter.drawText(text, Qt.AlignLeft | Qt.AlignTop, fm.elidedText(name, Qt.ElideRight, text.width()))
+        text.adjust(0, fm.height() + 1, 0, 0)
+        if not selected:
+            painter.setPen(QColor(theme.DIM))
+        painter.drawText(text, Qt.AlignLeft | Qt.AlignTop,
+                         fm.elidedText(index.data(DIVISION_DETAIL) or "", Qt.ElideRight, text.width()))
+        painter.restore()
+
+
 class AddCupDialog(Dialog):
     TYPES = (("national", "National Cup", "Primary domestic cup."),
              ("league", "League Cup", "Additional cup for domestic divisions."),
@@ -304,7 +338,8 @@ class AddCupDialog(Dialog):
         self.format_mode = QComboBox()
         self.setup_form.addRow(_("Format mode"), self.format_mode)
         self.host = QComboBox(iconSize=QSize(20, 20))
-        bound_popup(self.host)
+        self.host.setItemDelegate(AssociatedDivisionDelegate(self.host))
+        bound_popup(self.host, 5)
         self.setup_form.addRow(_("Associated division"), self.host)
         self.format_help = hint("")
         self.setup_form.addRow(self.format_help)
@@ -384,7 +419,8 @@ class AddCupDialog(Dialog):
                     details.append(_("D%d") % division.tier)
                 if division and division.clubs:
                     details.append(_("%d clubs") % division.clubs)
-                self.host.addItem(" · ".join([label, *details]), key)
+                self.host.addItem(label, key)
+                self.host.setItemData(self.host.count() - 1, " · ".join(details), DIVISION_DETAIL)
         show_host = not self.route.startswith("advanced:national") and self.host.count() > 1
         self.setup_form.setRowVisible(self.host, show_host)
         self.refresh_host_artwork()
@@ -409,7 +445,7 @@ class AddCupDialog(Dialog):
         stock = league_artwork.for_game(game)
         for index, division in enumerate(self.host_divisions):
             if division:
-                art = self.editor.artwork(division.logo, division.cid, 20, stock, then=self.refresh_host_artwork)
+                art = self.editor.artwork(division.logo, division.cid, 30, stock, then=self.refresh_host_artwork)
                 self.host.setItemIcon(index, QIcon(art) if art is not None else QIcon())
 
     def refresh_name(self, *_args):
