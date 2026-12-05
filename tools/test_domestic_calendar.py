@@ -59,7 +59,7 @@ class MatchRulesAndCalendar(unittest.TestCase):
             self.assertEqual((plan.matches, len(plan.events), plan.dates), (matches, matchdays + 6, 8 * matchdays + 6))
             actual = runner_dates(plan, schedule_cups([plan], [], CAPACITY))
             self.assertTrue(actual[-1][2] & RULE_NEUTRAL)
-        with self.assertRaisesRegex(ValueError, "48-club"):
+        with self.assertRaisesRegex(ValueError, "64 clubs selected, 64 places configured.*limit is 48 clubs"):
             cup("Groups", 64, spec={"groups": 8, "size": 8, "legs": 1, "qualifiers": 2})
 
     def test_draw_seed_regions_and_staggered_eligibility(self):

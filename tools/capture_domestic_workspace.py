@@ -84,6 +84,10 @@ def main():
                     assert editor.overview.isVisible() and editor.search.isVisible()
                     title = editor.tabs.tabText(index).lower()
                     capture(window, args.output / f"{index + 1:02}-{title}.png")
+                window.resize(1600, 1000)
+                editor.tabs.setCurrentIndex(3)
+                capture(window, args.output / "diagram-flexible.png")
+                window.resize(1920, 1080)
                 for mode in ("staggered", "groups"):
                     editor.tabs.setCurrentIndex(1)
                     editor.mode.choices[mode].setChecked(True)
@@ -104,13 +108,22 @@ def main():
                 assert editor.overview.isVisible() and all(editor.splitter.sizes())
                 capture(window, args.output / "desktop-1280-calendar.png")
                 window.resize(1440, 900)
-                with patch.object(D.AddCupDialog, "exec", lambda dialog: show_dialog(window, dialog, args.output)):
-                    page.add_cup.click()
+                editor.tabs.setCurrentIndex(3)
+                editor.group_boxes["size"].setValue(5)
+                settle(editor)
+                assert "16 clubs selected, 20 places configured" in editor.summary.text(), editor.summary.text()
+                capture(window, args.output / "invalid-groups.png")
+                editor.group_boxes["size"].setValue(4)
+                settle(editor)
+                dialog = D.AddCupDialog(editor, editor.creation_catalog())
+                show_dialog(window, dialog, args.output)
                 page.discard_section(page.domestic_section)
                 window.close()
 
 
 def show_dialog(window, dialog, output):
+    assert dialog.country.currentData() == "Chile"
+    assert not dialog.kind.model().item(dialog.kind.findData("national")).isEnabled()
     dialog.show()
     dialog.raise_()
     capture(window, output / "add-cup.png", dialog)

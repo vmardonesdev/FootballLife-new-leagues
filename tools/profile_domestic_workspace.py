@@ -158,6 +158,11 @@ def main():
             for tab in range(7):
                 editor.tabs.setCurrentIndex(tab)
                 wait(.02)
+        phase = "repeat_tabs"
+        for _ in range(3):
+            for tab in range(7):
+                editor.tabs.setCurrentIndex(tab)
+                wait(.02)
         phase = "burst"
         for seed in range(16):
             editor.set_field("draw", {"method": "shuffle", "seed": seed})

@@ -46,8 +46,10 @@ class DomesticGroups(unittest.TestCase):
                     self.assertEqual((plan["group_base_regulations"], plan["group_replica_rows"]), (1, groups))
 
     def test_group_capacity_and_invalid_configuration(self):
-        with self.assertRaisesRegex(ValueError, "48-club group master"):
+        with self.assertRaisesRegex(ValueError, "64 clubs selected, 64 places configured.*limit is 48 clubs"):
             plan_groups(config(8, 8), 64)
+        with self.assertRaisesRegex(ValueError, "49 clubs selected, 48 places configured.*limit is 48 clubs"):
+            plan_groups(config(8, 6), 49)
         for size in (6, 8):  # 96 / 128 requires sixteen groups in these shapes
             with self.assertRaisesRegex(ValueError, "Invalid group count"):
                 plan_groups(config(16, size), 16 * size)

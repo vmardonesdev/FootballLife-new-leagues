@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialogButtonBox, QFormLayout,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialogButtonBox, QFormLayout, QGridLayout,
                                QFrame, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -10,7 +10,8 @@ from ..country_picker import CountryChoice, CountryPicker
 from ..i18n import _
 from ..month_day import MonthDayEdit, YEAR_START
 from ..pickers import country_text, search_text
-from ..ui import hint
+from .. import theme
+from ..ui import card, hint
 from .builder import Dialog, PictureField
 
 
@@ -19,13 +20,14 @@ FORMATS = (("flexible", "Flexible Knockout", "All selected clubs enter together.
            ("groups", "Groups + Knockout", "Clubs play a round robin. The configured finishers enter the knockout."))
 
 
-def round_name(index, count, ties):
-    if index == count - 1:
+def round_name(index, rounds):
+    stage = rounds[index]
+    remaining = len(rounds) - index
+    if remaining == 1:
         return _("Final")
-    if index == count - 2 and ties == 2:
-        return _("Semifinals")
-    if index == count - 3 and ties == 4:
-        return _("Quarterfinals")
+    size = stage["entrants"]
+    if not stage["byes"] and size == 1 << remaining and not any(r.get("incoming") for r in rounds[index + 1:]):
+        return {2: _("Semi-finals"), 3: _("Quarter-finals")}.get(remaining, _("Round of %d") % size)
     return _("Round %d") % (index + 1)
 
 
@@ -66,7 +68,8 @@ class FormatPicker(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         group = QButtonGroup(self)
         for key, title, description in FORMATS:
-            line = QHBoxLayout()
+            panel = QFrame(objectName="bluecard" if key == current else "card")
+            line = QHBoxLayout(panel)
             line.addWidget(FormatSketch(key))
             copy = QVBoxLayout()
             button = QRadioButton(_(title), checked=key == current)
@@ -77,8 +80,14 @@ class FormatPicker(QWidget):
             label.setWordWrap(True)
             copy.addWidget(label)
             line.addLayout(copy, 1)
-            layout.addLayout(line)
+            layout.addWidget(panel)
+            button.toggled.connect(lambda selected, card=panel: self.highlight(card, selected))
             button.toggled.connect(lambda selected, k=key: self.changed.emit(k) if selected else None)
+
+    @staticmethod
+    def highlight(panel, selected):
+        panel.setObjectName("bluecard" if selected else "card")
+        theme.repolish(panel)
 
     def currentData(self):
         return next(key for key, button in self.choices.items() if button.isChecked())
@@ -113,10 +122,11 @@ class CupDate(QWidget):
 
     def suggest(self, day):
         date = None if day is None else self.edit.locale().toString(self.year.addDays(day % 365), self.edit.displayFormat())
-        text = _("Auto · %s") % date if date else _("Automatic")
+        text = _("Provisional · %s") % date if date else _("Automatic")
         if self.edit.specialValueText() != text:
             self.edit.setSpecialValueText(text)
-            self.edit.setToolTip(_("Suggested date · %s") % date if date else _("Automatic date"))
+            self.edit.setToolTip(_("Cup-only example · %s. Live calendar availability is unchecked.") % date
+                                 if date else _("Automatic date"))
 
 class AddCupDialog(Dialog):
     def __init__(self, editor, catalog):
@@ -125,7 +135,7 @@ class AddCupDialog(Dialog):
         self.catalog = catalog
         self.setObjectName("adddialog")
         title = QLabel(_("Add Cup"))
-        title.setObjectName("bigtitle")
+        title.setObjectName("section")
         self.v.insertWidget(0, title)
         self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.country = CountryPicker(_("Country"), editor.project)
@@ -135,6 +145,14 @@ class AddCupDialog(Dialog):
         self.form.addRow(_("Country"), self.country)
         self.kind = QComboBox()
         self.form.addRow(_("Competition type"), self.kind)
+        self.description = hint("")
+        self.description.setWordWrap(True)
+        self.form.addRow(self.description)
+        self.eligibility = hint("")
+        self.eligibility.setWordWrap(True)
+        self.form.addRow(self.eligibility)
+        self.legacy = QCheckBox(_("Use legacy format"))
+        self.form.addRow(self.legacy)
         self.host = QComboBox()
         self.form.addRow(_("Division"), self.host)
         self.name = QLineEdit()
@@ -149,33 +167,52 @@ class AddCupDialog(Dialog):
         self.buttons.rejected.connect(self.reject)
         self.country.currentIndexChanged.connect(self.fill_types)
         self.kind.currentIndexChanged.connect(self.fill_hosts)
+        self.legacy.toggled.connect(self.fill_hosts)
         self.host.currentIndexChanged.connect(self.refresh_name)
         self.name.textChanged.connect(self.refresh_name)
         self.fill_types()
         self.fit()
+        self.setMinimumWidth(505)
 
     def fill_types(self, *_args):
         self.options = self.catalog.get(self.country.currentData(), {})
+        self.kind.blockSignals(True)
         self.kind.clear()
-        for code in ("legacy:national", "legacy:league", "legacy:super", "advanced:national", "advanced:league"):
-            if code in self.options:
-                family, kind = code.split(":")
-                name = {"national": "National Cup", "league": "League Cup", "super": "Super Cup"}[kind]
-                self.kind.addItem(_("%s (advanced)") % _(name) if family == "advanced" else _(name), code)
+        notes = []
+        for kind, title, description in (("national", "National Cup", "Primary domestic cup."),
+                                         ("league", "League Cup", "An additional cup for domestic divisions."),
+                                         ("super", "Super Cup", "The legacy champion versus cup winner match.")):
+            self.kind.addItem(_(title), kind)
+            item = self.kind.model().item(self.kind.count() - 1)
+            available = any(f"{family}:{kind}" in self.options for family in ("legacy", "advanced"))
+            item.setEnabled(available)
+            item.setToolTip(_(description) if available else self.editor.creation_unavailable(self.country.currentData(), kind))
+            if not available:
+                notes.append(_(title) + " — " + item.toolTip())
+        self.kind.setCurrentIndex(next((i for i in range(self.kind.count()) if self.kind.model().item(i).isEnabled()), -1))
+        self.kind.blockSignals(False)
+        self.eligibility.setText("\n".join(notes))
+        self.eligibility.setVisible(bool(notes))
+        self.legacy.setChecked(False)
         self.fill_hosts()
 
     def fill_hosts(self, *_args):
+        kind = self.kind.currentData()
+        self.description.setText(self.kind.model().item(self.kind.currentIndex()).toolTip() if kind else "")
+        modern, classic = f"advanced:{kind}", f"legacy:{kind}"
+        self.legacy.setVisible(modern in self.options and classic in self.options)
+        self.route = classic if modern not in self.options or (classic in self.options and self.legacy.isChecked()) else modern
         self.host.clear()
-        for key, label in sorted(self.options.get(self.kind.currentData(), ()), key=lambda item: search_text(item[1])):
+        for key, label in sorted(self.options.get(self.route, ()), key=lambda item: search_text(item[1])):
             self.host.addItem(label, key)
-        self.host.setEnabled(self.host.count() > 1)
+        self.form.setRowVisible(self.host, self.route.startswith("legacy:") and self.host.count() > 1)
         self.refresh_name()
 
     def refresh_name(self, *_args):
         host = self.host.currentData()
         default = ""
         if host:
-            family, kind = self.kind.currentData().split(":")
+            family, kind = self.route.split(":")
             default = (self.editor.legacy_name(tuple(host)) if family == "legacy" else
                        _("%s %s") % (self.country.currentText(), _("Cup" if kind == "national" else "League Cup")))
         self.name.setPlaceholderText(default)
@@ -201,21 +238,46 @@ class CupFlow(QWidget):
             self.rows.takeAt(0).widget().deleteLater()
         for i, (title, body) in enumerate(stages):
             if i:
-                arrow = QLabel("↓", alignment=Qt.AlignLeft)
-                arrow.setContentsMargins(16, 0, 0, 0)
-                arrow.setFixedHeight(16)
-                self.rows.addWidget(arrow)
+                connector = QFrame()
+                connector.setFixedSize(1, 8)
+                connector.setStyleSheet(f"background: {theme.ACCENT};")
+                self.rows.addWidget(connector, 0, Qt.AlignHCenter)
             panel = QFrame()
-            panel.setObjectName("card")
-            layout = QHBoxLayout(panel)
-            layout.setContentsMargins(8, 5, 8, 5)
-            layout.setSpacing(8)
-            label = QLabel(title)
-            label.setObjectName("eyebrow")
+            terminal = title in (_("Final"), _("Champion"))
+            panel.setObjectName("okcard" if title == _("Champion") else "bluecard" if terminal else "continentalStage")
+            if not terminal:
+                panel.setStyleSheet(f"QFrame#continentalStage {{ border: 1px solid {theme.BORDER}; "
+                                    f"border-radius: 4px; background: {theme.PANEL2}; }}")
+            panel.setMaximumWidth(278)
+            panel.setMinimumWidth(148)
+            layout = QVBoxLayout(panel)
+            layout.setContentsMargins(8, 3, 8, 3)
+            layout.setSpacing(1)
+            label = QLabel(title, alignment=Qt.AlignCenter)
+            label.setObjectName("section")
             label.setWordWrap(True)
-            label.setFixedWidth(88)
             layout.addWidget(label)
             detail = hint(body)
             detail.setWordWrap(True)
-            layout.addWidget(detail, 1)
-            self.rows.addWidget(panel)
+            detail.setAlignment(Qt.AlignCenter)
+            layout.addWidget(detail)
+            self.rows.addWidget(panel, 0, Qt.AlignHCenter)
+
+
+class CupMetrics(QWidget):
+    def __init__(self):
+        super().__init__()
+        layout = QGridLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.cards = []
+        for i, label in enumerate(("Participants", "Fixtures", "Knockout rounds", "Matchdays")):
+            tile = card("—", _(label))
+            tile.layout().setContentsMargins(10, 5, 10, 5)
+            tile.layout().setSpacing(0)
+            tile.label.setWordWrap(True)
+            self.cards.append(tile)
+            layout.addWidget(tile, i // 2, i % 2)
+
+    def show_values(self, values):
+        for tile, value in zip(self.cards, values):
+            tile.value.setText("—" if value is None else str(value))

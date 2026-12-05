@@ -15,10 +15,13 @@ def plan_groups(config, count):
             or not 1 <= groups <= MAX_GROUPS or not 2 <= size <= MAX_GROUP_SIZE
             or legs not in (1, 2) or not 1 <= qualifiers <= size or groups * qualifiers < 2):
         raise ValueError("Invalid group count, group size, legs or qualifiers")
-    if groups * size > MAX_GROUP_ENTRANTS:
-        raise ValueError("Group stage exceeds the 48-club group master capacity")
-    if groups * size != count:
-        raise ValueError("Group stage must place every selected club")
+    places = groups * size
+    field = f"{count} clubs selected, {places} places configured ({groups} groups of {size})"
+    if max(places, count) > MAX_GROUP_ENTRANTS:
+        raise ValueError(f"{field}. The current group-stage limit is {MAX_GROUP_ENTRANTS} clubs. "
+                         "Reduce the field and group capacity or choose Knockout.")
+    if places != count:
+        raise ValueError(f"{field}. Adjust the group count or size to place every selected club.")
     knockout = plan_knockout(groups * qualifiers)
     group_matches = groups * size * (size - 1) // 2 * legs
     return {"group_matchdays": (size - 1 + size % 2) * legs,

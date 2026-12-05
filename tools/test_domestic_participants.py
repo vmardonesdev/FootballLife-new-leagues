@@ -34,6 +34,22 @@ class DomesticParticipants(unittest.TestCase):
         return {67: {"cid": 55, "edition": edition, "clubs": list(range(22, 0, -1))},
                 350: {"cid": 140, "edition": edition, "clubs": list(range(23, 47))}}
 
+    def test_national_role_occupied_by_stock_legacy_or_pending_advanced(self):
+        def run(reg, count):
+            cups = [{"code": str(i), "kind": "national", "ownership": "advanced-generated"} for i in range(count)]
+            recipe = {"advanced_domestic_cups": [dict(c, divisions=[{"original": reg}]) for c in cups]}
+            with patch.object(B, "game_leagues", return_value=self.original):
+                B.plan_domestic_participants(cups, recipe, None, self.added, self.regs, self.regions)
+
+        with self.assertRaisesRegex(B.BuildError, "National Cup already"):
+            run(67, 1)
+        run(70, 1)
+        with self.assertRaisesRegex(B.BuildError, "National Cup already"):
+            run(70, 2)
+        self.added.append(dict(name="Legacy top", rid=370, cid=180, region=17, clubs=16, own_cup={"name": "Legacy Cup"}))
+        with self.assertRaisesRegex(B.BuildError, "National Cup already"):
+            run(70, 1)
+
     def test_all_default_and_mixed_non_power_of_two_counts(self):
         for sources, count in (((self.original_source,), 22),
                                ((self.original_source, self.added_source), 46),

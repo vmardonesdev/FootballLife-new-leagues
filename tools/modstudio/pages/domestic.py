@@ -26,13 +26,13 @@ from ..project import is_27
 from ..ui import ask, hint, pick_file, row, run_job
 from .builder import PictureField, pixmap
 from .cup_editors import CupConflict, GameCupsEditor, OurCupsEditor
-from .domestic_widgets import AddCupDialog, CupDate, CupFlow, FormatPicker, round_name
+from .domestic_widgets import AddCupDialog, CupDate, CupFlow, CupMetrics, FormatPicker, round_name
 
 
 CONTINENT_NAMES = dict(CONTINENTS)
 LEGACY_TYPES = {"game": ("league", "super"), "ours": ("national", "super", "league")}
 CUP_NAMES = {"national": "National Cup", "league": "League Cup", "super": "Super Cup"}
-PENDING = "Advanced formats are for planning only. Live validation is pending and Build is blocked."
+PENDING = "Live compatibility pending · Build disabled"
 FL26 = "Advanced domestic formats require FL27. Original and legacy cups are available in FL26."
 
 
@@ -60,6 +60,7 @@ class Competition:
     can_customize: bool = False
     logo: str | None = None
     enabled: bool = True
+    kind: str = ""
 
 
 def domestic_catalog(project):
@@ -89,6 +90,7 @@ def domestic_catalog(project):
                 season = "calendar" if regions[cid] in B.CALENDAR_REGIONS and country not in B.august_countries(recipe) else ""
                 divisions.append(Division(("original", reg), name, country, conf, season, len(clubs), cid))
             by_cid = {}
+            stock_roles = {}
             for reg, r in sorted(regrow.items()):
                 cid = B.M.reg_cid(r)
                 region = regions.get(cid)
@@ -97,10 +99,14 @@ def domestic_catalog(project):
                 code = B.M.code_of(records[cid])
                 title = B.text(r[B.M.R_NAME:B.M.R_NAME + B.M.NAME_SLOT])
                 country, conf = by_region[region]
-                supported = (region in top_regions and code.endswith("_CUP")
-                             and B.home_cup(regrow, regions, region) == reg)
+                if region not in stock_roles:
+                    stock_roles[region] = B.home_cup(regrow, regions, region), B.home_supercup(regrow, regions, region)
+                national, supercup = stock_roles[region]
+                supported = region in top_regions and code.endswith("_CUP") and national == reg
                 if cid not in by_cid or supported:
-                    by_cid[cid] = Competition(("original", cid), title or code, country, conf, cid, reg, code, supported)
+                    role = "national" if national == reg else "super" if supercup == reg else ""
+                    by_cid[cid] = Competition(("original", cid), title or code, country, conf, cid, reg, code, supported,
+                                              kind=role)
             competitions = list(by_cid.values())
         except (OSError, ValueError, KeyError, SystemExit):
             pass  # Missing/incomplete tables still allow editing legacy recipe rows.
@@ -136,6 +142,10 @@ def competition_preview(recipe, base, player_check):
 class DomesticEditor(QWidget):
     changed = Signal()
     requires_tables = False
+    editor_fields = ("tabs", "original_logo", "check", "mode", "participants", "division_controls", "entry_rows",
+                     "group_boxes", "shape_rows", "rule_rows", "date_rows", "group_date_rows", "calendar_diagnostic",
+                     "_round_plan", "_round_signature", "round_controls", "draw_choice", "seed", "seed_label",
+                     "load_regions", "region_note", "draw_note", "participant_total", "structure_diagnostic")
 
     @staticmethod
     def refresh_inputs(project):
@@ -151,6 +161,7 @@ class DomesticEditor(QWidget):
         self.fl27 = is_27(getattr(project.app, "game", None))
         self.baseline = advanced_requests(project.recipe)
         self.requests = deepcopy(self.baseline)
+        self._added_countries = {}
         self.identity_base = deepcopy((project.recipe.get("edits") or {}).get("competitions") or {})
         self.identities = deepcopy(self.identity_base)
         self.divisions, self.originals, self.game_countries = domestic_catalog(project)
@@ -166,6 +177,7 @@ class DomesticEditor(QWidget):
         self._player_cache = None
         self._plans = {}
         self._display_plans = {}
+        self._parked_editor = None
         self._diagnostic = ""
         self.flag_cache = None
         self.order = LeagueOrder(project)
@@ -201,11 +213,18 @@ class DomesticEditor(QWidget):
         center = QVBoxLayout(self.right)
         center.setContentsMargins(10, 0, 10, 0)
         self.heading_logo = QLabel(alignment=Qt.AlignCenter)
-        self.heading_logo.setFixedSize(44, 44)
+        self.heading_logo.setFixedSize(32, 32)
         self.heading = QLabel()
-        self.heading.setObjectName("bigtitle")
+        self.heading.setObjectName("cardtitle")
         self.heading.setWordWrap(True)
-        center.addWidget(row(self.heading_logo, self.heading, "stretch"))
+        self.heading_details = hint("")
+        heading = QWidget()
+        titles = QVBoxLayout(heading)
+        titles.setContentsMargins(0, 0, 0, 0)
+        titles.setSpacing(1)
+        titles.addWidget(self.heading)
+        titles.addWidget(self.heading_details)
+        center.addWidget(row(self.heading_logo, heading))
         self.detail = QVBoxLayout()
         center.addLayout(self.detail, 1)
         self.splitter.addWidget(self.right)
@@ -217,13 +236,18 @@ class DomesticEditor(QWidget):
         overview.setContentsMargins(8, 0, 8, 0)
         for label in ("Competition Overview", "Competition Diagram"):
             title = QLabel(_(label))
-            title.setObjectName("bigtitle")
+            title.setObjectName("section")
             title.setWordWrap(True)
             overview.addWidget(title)
             if label == "Competition Overview":
+                self.metrics = CupMetrics()
+                overview.addWidget(self.metrics)
                 self.summary = hint("")
                 self.summary.setWordWrap(True)
                 overview.addWidget(self.summary)
+                self.live_status = hint("")
+                self.live_status.setWordWrap(True)
+                overview.addWidget(self.live_status)
         self.flow = CupFlow()
         overview.addWidget(self.flow)
         overview.addStretch(1)
@@ -306,8 +330,12 @@ class DomesticEditor(QWidget):
                 continue
             sources = settings.get("divisions") or []
             first = next((d for d in self.divisions if sources and sources[0].get(d.source[0]) == d.source[1]), None)
-            added.append(Competition(("advanced", code), settings.get("name", code), first.country if first else "",
-                                     first.conf if first else 0, code=code, logo=settings.get("logo")))
+            if first:
+                self._added_countries[code] = first.country
+            country = self._added_countries.get(code, "")
+            added.append(Competition(("advanced", code), settings.get("name", code), country,
+                                     self.project.confeds.get(country, first.conf if first else 0),
+                                     code=code, logo=settings.get("logo")))
         originals = [replace(c, title=self.identities.get(str(c.cid), {}).get("name") or c.title,
                              logo=self.identities.get(str(c.cid), {}).get("logo")) for c in self.originals]
         leaves = [*originals, *(c for c in self._legacy if c.enabled), *added]
@@ -391,7 +419,15 @@ class DomesticEditor(QWidget):
 
     def update_heading(self, entry, item):
         self.heading.setText(entry.title if entry else _("Select a competition"))
-        self.heading_logo.setPixmap(item.icon(0).pixmap(40, 40) if entry else QPixmap())
+        kind = None
+        if entry:
+            if entry.key[0] in LEGACY_TYPES:
+                kind = LEGACY_TYPES[entry.key[0]][entry.key[2]]
+            else:
+                kind = self.requests.get(entry.code, {}).get("kind") or entry.kind or ("national" if entry.can_customize else None)
+        self.heading_details.setText(" · ".join(filter(None, (_(entry.country) if entry else "",
+                                                              _(CUP_NAMES.get(kind, "Domestic Cup")) if entry else ""))))
+        self.heading_logo.setPixmap(item.icon(0).pixmap(32, 32) if entry else QPixmap())
         self.heading_logo.setVisible(bool(entry and not item.icon(0).isNull()))
 
     def select(self, item, _previous=None, *, force=False):
@@ -400,24 +436,49 @@ class DomesticEditor(QWidget):
             return
         previous = getattr(self, "tabs", None)
         tab = previous.currentIndex() if previous and isValid(previous) else 0
+        old = self._active
+        parked = self._parked_editor
+        reusable = not force and parked and parked[:2] == (entry, self._version)
+        if reusable:
+            self._parked_editor = None
+        elif force or (parked and parked[1] != self._version):
+            if parked:
+                parked[2]["tabs"].deleteLater()
+            self._parked_editor = None
+        keep = not force and old and previous and self.requests.get(old.code) and self.fl27
+        if keep:
+            if self._parked_editor:
+                self._parked_editor[2]["tabs"].deleteLater()
+            self._parked_editor = old, self._version, {field: self.__dict__[field] for field in self.editor_fields
+                                                       if field in self.__dict__}
         self._active = entry
         self.active_legacy = None
         while self.detail.count():
             widget = self.detail.takeAt(0).widget()
             if widget is not None:
                 widget.hide()
-                widget.deleteLater()
+                if not (keep and widget is previous):
+                    widget.deleteLater()
+        for field in self.editor_fields:
+            self.__dict__.pop(field, None)
         self.tabs = None
         self.original_logo = None
         self._round_signature = None
         self._round_plan = None
         self.calendar_diagnostic = None
+        self.structure_diagnostic = None
         self.division_controls = []
         self.update_heading(entry, item)
         if entry is None:
             self.detail.addStretch(1)
         elif entry.key[0] in ("game", "ours"):
             self.mount_legacy(entry)
+        elif reusable:
+            self.__dict__.update(parked[2])
+            self.detail.addWidget(self.tabs, 1)
+            self.tabs.show()
+            self.load_round_tab(self.tabs.currentIndex())
+            self.update_division_artwork(league_artwork.for_game(getattr(self.project.app, "game", None)))
         else:
             with theme.quiet(self.right):
                 self.mount_advanced(entry, tab)
@@ -500,9 +561,10 @@ class DomesticEditor(QWidget):
     def draft(self):
         return {"view": self.view_state(), "base": self.base, "baseline": deepcopy(self.baseline),
                 "requests": deepcopy(self.requests), "identity_base": deepcopy(self.identity_base),
-                "identities": deepcopy(self.identities)}
+                "identities": deepcopy(self.identities), "added_countries": dict(self._added_countries)}
 
     def restore_draft(self, draft):
+        self._added_countries = dict(draft.get("added_countries", {}))
         self.base, self.baseline = draft["base"], deepcopy(draft["baseline"])
         self.requests = deepcopy(draft["requests"])
         self.identity_base, self.identities = deepcopy(draft["identity_base"]), deepcopy(draft["identities"])
@@ -723,24 +785,48 @@ class DomesticEditor(QWidget):
     def creation_catalog(self):
         choices = {}
         by_key = {c.key: c for c in self._legacy}
+        national = {self.order.country(c.country) for c in self.originals if c.can_customize or c.kind == "national"}
+        super_cup = {self.order.country(self.game_countries.get(rid)) for rid, _name, exists in self._game_tops if exists}
+        for c in self._legacy:
+            if c.enabled:
+                kind = LEGACY_TYPES[c.key[0]][c.key[2]]
+                if kind in ("national", "super"):
+                    (national if kind == "national" else super_cup).add(self.order.country(c.country))
+        for code, request in self.requests.items():
+            if request.get("kind") == "national" and code in self._added_countries:
+                national.add(self.order.country(self._added_countries[code]))
         calendar = {d.source[1] for d in self.divisions if d.source[0] == "added" and d.season == "calendar"}
         for c in self._legacy:
             source, host, index = c.key
             kind = LEGACY_TYPES[source][index]
-            if not c.country or c.enabled:
+            country = self.order.country(c.country)
+            if not country:
+                continue
+            options = choices.setdefault(country, {})
+            if c.enabled or (kind == "national" and country in national) or (kind == "super" and country in super_cup):
                 continue
             if source == "ours" and ((kind == "super" and not by_key[(source, host, 0)].enabled)
                                       or (kind == "league" and host in calendar)):
                 continue
-            options = choices.setdefault(self.order.country(c.country), {})
             options.setdefault(f"legacy:{kind}", []).append((c.key, self.legacy_host(c.key)))
         if self.fl27:
             for division in self.divisions:
                 if division.country:
-                    options = choices.setdefault(self.order.country(division.country), {})
+                    country = self.order.country(division.country)
+                    options = choices.setdefault(country, {})
                     for kind in ("national", "league"):
-                        options.setdefault(f"advanced:{kind}", []).append((division.source, division.name))
+                        if kind != "national" or country not in national:
+                            options.setdefault(f"advanced:{kind}", []).append((division.source, division.name))
         return choices
+
+    def creation_unavailable(self, country, kind):
+        role = CUP_NAMES[kind]
+        if any(self.order.country(c.country) == country and (c.kind == kind or (kind == "national" and c.can_customize))
+               for c in self.originals) or (kind == "super" and any(
+                   has_super and self.order.country(self.game_countries.get(rid)) == country
+                   for rid, _name, has_super in self._game_tops)):
+            return _("A %s already exists. Edit the original competition in Domestic.") % _(role)
+        return _("No eligible creation route. Check existing cups and eligible divisions for this country.")
 
     def add_competition(self):
         catalog = self.creation_catalog()
@@ -748,7 +834,7 @@ class DomesticEditor(QWidget):
             return
         dialog = AddCupDialog(self, catalog)
         if dialog.exec():
-            country, choice, host = dialog.country.currentData(), dialog.kind.currentData(), dialog.host.currentData()
+            country, choice, host = dialog.country.currentData(), dialog.route, dialog.host.currentData()
             name = dialog.name.text().strip() or dialog.name.placeholderText()
             if choice.startswith("advanced:"):
                 self.create_competition(country, choice.split(":")[1], name, dialog.logo.path, tuple(host))
@@ -757,9 +843,9 @@ class DomesticEditor(QWidget):
         dialog.deleteLater()
 
     def create_competition(self, country, kind, name, logo=None, source=None):
-        division = next((d for d in self.divisions if self.order.country(d.country) == country and
-                         (source is None or source == d.source)), None)
-        if not self.fl27 or not division or kind not in ("national", "league") or not name.strip():
+        routes = self.creation_catalog().get(country, {}).get(f"advanced:{kind}", ())
+        key = next((key for key, _label in routes if source is None or source == key), None)
+        if key is None or not name.strip():
             return
         stem = "".join(B.ascii_letters(name).upper().split())[:16] or "CUP"
         stem = "FL_ADV_" + ("".join(c for c in stem if c.isascii() and c.isalnum()) or "CUP")
@@ -769,7 +855,8 @@ class DomesticEditor(QWidget):
             suffix += 1
             code = f"{stem[:22]}_{suffix}"
         self.requests[code] = {"name": name, "code": code, "kind": kind, "format": "knockout",
-                               "divisions": [dict([division.source])]}
+                               "divisions": [dict([key])]}
+        self._added_countries[code] = country
         if logo:
             self.requests[code]["logo"] = logo
         self.search.clear()
@@ -812,6 +899,7 @@ class DomesticEditor(QWidget):
         if ask(self, _("Remove competition"), _("Remove %s from this world?") % entry.title):
             if entry.key[0] == "advanced":
                 del self.requests[entry.code]
+                self._added_countries.pop(entry.code, None)
                 self.fill_tree()
                 self.edited()
             else:
@@ -868,10 +956,16 @@ class DomesticEditor(QWidget):
             self.original_logo = logo
         general.addRow(_("Logo"), logo)
         identity = request.get("original") or {"cid": entry.cid, "reg": entry.reg}
-        identifier = QLabel(f"{entry.code} · {identity['cid']} / {identity['reg']}"
-                            if identity["reg"] else f"{entry.code} · {_('ID assigned by Builder')}")
+        identifier = QLabel(entry.code)
         identifier.setWordWrap(True)
-        general.addRow(_("Competition identity"), identifier)
+        identifier.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        identifier.setToolTip(entry.code)
+        general.addRow(_("Code"), identifier)
+        if identity.get("reg"):
+            general.addRow(_("Competition ID"), QLabel(str(identity["cid"])))
+            general.addRow(_("Regulation ID"), QLabel(str(identity["reg"])))
+        else:
+            general.addRow(hint(_("Competition and regulation IDs are assigned by Builder.")))
         options = []
         if original:
             if request:
@@ -906,6 +1000,11 @@ class DomesticEditor(QWidget):
             self.participants.horizontalHeader().setSectionResizeMode(column, QHeaderView.Fixed)
             self.participants.setColumnWidth(column, width)
         participants.addRow(self.participants)
+        self.participant_total = hint("")
+        participants.addRow(self.participant_total)
+        self.structure_diagnostic = hint("")
+        self.structure_diagnostic.setWordWrap(True)
+        structure.addRow(self.structure_diagnostic)
         self.entry_rows = self.table(("Division", "Entry stage"))
         if mode == "staggered":
             structure.addRow(self.entry_rows)
@@ -928,7 +1027,7 @@ class DomesticEditor(QWidget):
             self.rule_rows.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeToContents)
         structure.addRow(self.shape_rows)
         rules.addRow(self.rule_rows)
-        calendar_help = hint(_("Dates and conflicts are checked within this cup. Automatic dates are suggestions."))
+        calendar_help = hint(_("Provisional dates illustrate this cup's sequence. Live league, cup and international commitments are excluded."))
         calendar_help.setWordWrap(True)
         calendar.addRow(calendar_help)
         self.calendar_diagnostic = hint("")
@@ -972,7 +1071,7 @@ class DomesticEditor(QWidget):
         self.update_summary()
 
     def load_round_tab(self, index):
-        if index in (3, 4, 6) and (self._round_signature is None or index == 6):
+        if index in (3, 4, 6) and (self._round_signature is None or (index == 6 and not self.date_rows.rowCount())):
             self.fill_rounds()
 
     @staticmethod
@@ -1066,7 +1165,7 @@ class DomesticEditor(QWidget):
             top.setSpecialValueText(_("All Teams"))
             top.setPrefix(_("Top") + " ")
             top.setEnabled(checked.isChecked())
-            self.participants.setCellWidget(index, 0, checked)
+            self.participants.setCellWidget(index, 0, self.centered(checked))
             self.participants.setItem(index, 1, QTableWidgetItem(division.name))
             self.participants.setItem(index, 2, QTableWidgetItem(str(division.clubs) if division.clubs else "—"))
             self.participants.setCellWidget(index, 3, top)
@@ -1144,7 +1243,7 @@ class DomesticEditor(QWidget):
             self.size_rows(table)
         for i, (stage, rule) in enumerate(zip(bracket, rules)):
             for table in (self.shape_rows, self.rule_rows):
-                table.setItem(i, 0, QTableWidgetItem(round_name(i, count, len(stage["ties"]))))
+                table.setItem(i, 0, QTableWidgetItem(round_name(i, bracket)))
             for column, value in enumerate((stage["entrants"], len(stage["ties"]), stage["byes"]), 1):
                 self.shape_rows.setItem(i, column, QTableWidgetItem(str(value)))
             legs = QSpinBox(minimum=1, maximum=2, value=rule["legs"])
@@ -1155,7 +1254,7 @@ class DomesticEditor(QWidget):
             venue.setCurrentIndex(venue.findData(rule["venue"]))
             extra = QCheckBox(checked=rule["extra_time"])
             pens = QCheckBox(checked=rule["penalties"])
-            for col, widget in enumerate((venue, extra, pens), 1):
+            for col, widget in enumerate((venue, self.centered(extra), self.centered(pens)), 1):
                 self.rule_rows.setCellWidget(i, col, widget)
             for signal in (legs.valueChanged, venue.currentIndexChanged, extra.toggled, pens.toggled):
                 signal.connect(self.rounds_changed)
@@ -1280,6 +1379,8 @@ class DomesticEditor(QWidget):
             else:
                 message = _("Original competition format") if entry.cid else _("Legacy competition format")
             self.summary.setText(message)
+            self.metrics.show_values((None,) * 4)
+            self.live_status.clear()
             self.flow.render(())
             return
         plan = self._plans.get(entry.code)
@@ -1290,10 +1391,11 @@ class DomesticEditor(QWidget):
         lines = [status]
         rounds = (displayed.get("knockout") or (displayed.get("groups_plan") or {}).get("knockout") or {}).get("rounds", ())
         budget = displayed.get("calendar_budget")
+        self.metrics.show_values((displayed.get("participant_count"), budget[0] if budget else None,
+                                  len(rounds) if rounds else None, budget[1] if budget else None))
+        self.participant_total.setText(_("Selected clubs · %d") % displayed["participant_count"] if plan and
+                                       "participant_count" in displayed else _("Selected clubs · awaiting valid plan"))
         if "participant_count" in displayed:
-            fields = [_("%d participants") % displayed["participant_count"], _("%d knockout rounds") % len(rounds)]
-            if budget:
-                fields.extend((_("%d fixtures") % budget[0], _("%d matchdays") % budget[1]))
             if displayed.get("groups_plan"):
                 title = _("Groups + Knockout")
             elif any("entry_round" in source for source in displayed.get("division_sources", ())):
@@ -1301,36 +1403,53 @@ class DomesticEditor(QWidget):
             else:
                 title = _("Flexible Knockout")
             lines.append(title)
-            lines.append(" · ".join(fields))
             if budget:
                 manual = (any(day is not None for dates in displayed.get("round_dates") or [] for day in dates or [])
                           or any(day is not None for day in displayed.get("group_dates") or []))
-                lines.append(_("Manual calendar") if manual else _("Automatic calendar"))
+                lines.append(_("Manual dates · checked within cup") if manual else _("Automatic calendar · provisional"))
             if plan is None:
                 lines.append(_("Showing the previous checked plan"))
         if diagnostic:
             lines.append(diagnostic)
-        lines.append(_(PENDING))
+        self.live_status.setText(_(PENDING))
         text = "\n".join(lines)
         if self.summary.text() != text:
             self.summary.setText(text)
-        if self.calendar_diagnostic is not None:
-            self.calendar_diagnostic.setText(diagnostic or "")
-            self.calendar_diagnostic.setHidden(not diagnostic)
+        for label in (self.calendar_diagnostic, self.structure_diagnostic):
+            if label is not None:
+                label.setText(diagnostic or "")
+                label.setHidden(not diagnostic)
+        if self.structure_diagnostic is not None:
+            self.shape_rows.setVisible(not (request.get("format") == "groups_knockout" and diagnostic and not rounds))
         stages = []
-        if groups := displayed.get("groups_plan"):
+        if displayed.get("groups_plan"):
             spec = displayed["group_stage"]
-            stages.append((_("Group stage"), _("%d groups of %d · %d qualify per group · %d matchdays") %
-                           (spec["groups"], spec["size"], spec["qualifiers"], groups["group_matchdays"])))
+            stages.append((_("Group stage"), _("%d groups of %d · %d qualify per group\n%d knockout qualifiers") %
+                           (spec["groups"], spec["size"], spec["qualifiers"], rounds[0]["entrants"])))
         sources = displayed.get("division_sources", ())
         staggered = any("entry_round" in source for source in sources)
         names = {division.source: division.name for division in self.divisions} if staggered else {}
         for i, stage in enumerate(rounds):
-            title = round_name(i, len(rounds), len(stage["ties"]))
-            body = _("%d entrants · %d ties · %d byes") % (stage["entrants"], len(stage["ties"]), stage["byes"])
+            title = round_name(i, rounds)
+            ties = len(stage["ties"])
+            body = _("%d clubs") % stage["entrants"] + " · " + (_("1 tie") if ties == 1 else _("%d ties") % ties)
+            if stage["byes"]:
+                body += " · " + (_("1 bye") if stage["byes"] == 1 else _("%d byes") % stage["byes"])
             if staggered and stage["incoming"]:
                 cohort = [names.get(("original", d["original"]) if "original" in d else ("added", d["added"]), "")
                           for d in sources if d.get("entry_round", 1) == i + 1]
                 body += "\n" + _("%d enter: %s") % (stage["incoming"], ", ".join(c for c in cohort if c))
             stages.append((title, body))
+        if rounds:
+            stages.append((_("Champion"), _("Winner of the final")))
+        elif diagnostic:
+            stages.append((_("Plan invalid"), diagnostic))
         self.flow.render(stages)
+
+    @staticmethod
+    def centered(widget):
+        cell = QWidget()
+        layout = QVBoxLayout(cell)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(widget, 0, Qt.AlignCenter)
+        return cell

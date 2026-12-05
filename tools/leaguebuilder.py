@@ -3357,6 +3357,23 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
                 and fl26world.fmt(regrow[rid]) not in fl26world.F_SEASON_HALVES}
     added = {p["name"].casefold(): (p["rid"], p["cid"], p["region"], p["clubs"])
              for p in out if not p.get("exhibition") and p.get("region")}
+    new_national = any(cup.get("kind") == "national" and cup["ownership"] == "advanced-generated" for cup in advanced_cups)
+    nation_by_region = {p["region"]: p["country"] for p in out if p.get("country") and p.get("region")} if new_national else {}
+    if base and new_national:
+        leagues = game_leagues(base)
+        countries = game_league_countries(base, leagues)
+        import mkflags
+        native_countries = mkflags.countries(mkflags.table("Country", [base]))
+        for rid, cid, _name, _clubs in leagues:
+            nation = mkflags.by_name(native_countries, countries.get(rid, ""))
+            if nation and cid in regions:
+                nation_by_region[regions[cid]] = nation
+
+    def role(region):
+        return ("nation", nation_by_region[region]) if region in nation_by_region else ("region", region)
+
+    nationals = {role(p["region"]) for p in out if p.get("own_cup")} if new_national else set()
+    nationals.update(role(region) for region in nation_by_region if home_cup(regrow, regions, region))
     for cup in advanced_cups:
         if cup["code"] not in specs:
             continue
@@ -3396,6 +3413,10 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
                 division["entry_round"] = src["entry_round"]
             divisions.append(division)
         cup["divisions"] = divisions
+        if cup.get("kind") == "national" and cup["ownership"] == "advanced-generated":
+            if role(region) in nationals or home_cup(regrow, regions, region):
+                raise BuildError("%s: a National Cup already occupies this role. Customize the original in place." % cup["code"])
+            nationals.add(role(region))
         cup["participant_count"] = sum(d.get("top", d["clubs"]) for d in divisions)
         try:
             if cup.get("format") == "knockout":
@@ -4992,6 +5013,18 @@ def plan(recipe, base, prev=None, *, player_check=None):
     home = [league_cup(p, out) for p in out if p.get("league_cup")]
     plan_domestic_participants(advanced_cups, recipe, base, out, regrow, region_of_cid)
     gcups, gsupers = game_cups(recipe, regrow, region_of_cid, base, out)
+    national_regions, super_regions = set(), {p["region"] for p in gsupers}
+    native_regions = set(region_of_cid.values())
+    for division in out:
+        if cup := division.get("own_cup"):
+            region = division["region"]
+            if region in national_regions or (region in native_regions and home_cup(regrow, region_of_cid, region)):
+                raise BuildError("%s: a National Cup already occupies this domestic region" % division["name"])
+            national_regions.add(region)
+            if cup.get("super"):
+                if region in super_regions or (region in native_regions and home_supercup(regrow, region_of_cid, region)):
+                    raise BuildError("%s: a Super Cup already occupies this domestic region" % division["name"])
+                super_regions.add(region)
     home += gcups
     home += [c for p in out if p.get("apertura") for c in playoff_cups(p)]
     try:
@@ -6405,7 +6438,7 @@ def game_cups(recipe, regrow, region_of_cid, base, out):
                         "country": None, "conf": conf, "region": region, "groups": 0, "entry": field,
                         "opts": opts})
         if c.get("super_cup"):
-            if home_supercup(regrow, region_of_cid, region):
+            if home_supercup(regrow, region_of_cid, region) or any(cup["region"] == region for cup in supers):
                 raise BuildError("game cups: %s already has a super cup in the game" % league)
             # the game's own super cup shape, as a new league's (national_cups: a copy of
             # SUPER_CUP_LIKE, two clubs) -- not a fl26swiss knockout on the FA Cup's row: the game

@@ -39,6 +39,7 @@ def controls(fl27):
     app = App()
     app.project.path = None
     app.project.recipe = recipe()
+    app.project.recipe["leagues"][1]["country"] = "Other Test"
     app.project.confeds["Chile"] = 4
     app.project.confeds.update({"Fiji": 7, "New Zealand": 7})
     app.project._forget()
@@ -55,6 +56,10 @@ def complete(editor, queued):
     editor.check_plan()
     fn, done = queued.pop(0)
     done(fn(None))
+
+
+def metric(editor, index):
+    return editor.metrics.cards[index].value.text()
 
 
 def run():
@@ -105,6 +110,22 @@ def run():
         editor.tree.setCurrentItem(editor.items[SUPER.key])
         ok("Super Cup identity is visible with advanced management disabled", not editor.opt_in.isEnabled())
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        dialog = D.AddCupDialog(editor, editor.creation_catalog())
+        ok("Chile offers League Cup creation and explains unavailable National and Super Cup roles",
+           dialog.kind.currentData() == "league"
+           and all(not dialog.kind.model().item(dialog.kind.findData(k)).isEnabled() for k in ("national", "super"))
+           and "Edit the original" in dialog.eligibility.text())
+        dialog.close()
+        editor.divisions = [*editor.divisions, D.Division(("added", "Fixture Top"), "Fixture Top", "Fiji", 7, clubs=16)]
+        pending = editor.create_competition("Fiji", "national", "Fiji fixture")
+        editor.set_field("divisions", [])
+        ok("an incomplete pending National Cup retains its country and blocks duplicate creation",
+           editor.create_competition("Fiji", "national", "Duplicate Fiji fixture") is None
+           and editor.draft()["added_countries"][pending] == "Fiji")
+        with patch.object(D, "ask", return_value=True):
+            editor.remove_competition()
+        editor._timer.stop()
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         editor.opt_in.setChecked(True)
         ok("original can be opted in without being deletable or changing its identity",
            page.remove_cup not in page.more_button.menu().actions()
@@ -114,11 +135,15 @@ def run():
         ok("ordinary draft editing has not called the planner synchronously", not queued and not editor._plans)
         editor.tabs.setCurrentIndex(3)
         complete(editor, queued)
-        ok("summary reflects real planner field, rounds and matches", "16 participants" in editor.summary.text()
-           and "4 knockout rounds" in editor.summary.text() and "15 fixtures" in editor.summary.text()
-           and editor.flow.signature[-1][0] == "Final")
+        ok("summary reflects real planner field, rounds and matches", metric(editor, 0) == "16"
+           and metric(editor, 2) == "4" and metric(editor, 1) == "15"
+           and [stage[0] for stage in editor.flow.signature[-2:]] == ["Final", "Champion"])
         ok("navigating Structure leaves calendar editors unmounted", not editor.date_rows.rowCount())
         editor.tabs.setCurrentIndex(6)
+        mounted = editor.tabs
+        editor.tree.setCurrentItem(editor.items[SUPER.key])
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        ok("returning to the same advanced cup reuses its already mounted tabs", editor.tabs is mounted)
         controls_before, flow_before = editor.round_controls, editor.flow.signature
         editor.check_plan()
         ok("identical checks reuse the completed result with no background job or widget rebuild",
@@ -141,17 +166,19 @@ def run():
                 editor.load_regions.click()
         complete(editor, queued)
         ok("imported regions are stored with the draw and checked against opening entrants",
-           len(editor.requests[ORIGINAL.code]["draw"]["regions"]) == 16 and "15 fixtures" in editor.summary.text())
+           len(editor.requests[ORIGINAL.code]["draw"]["regions"]) == 16 and metric(editor, 1) == "15")
 
         editor.mode.choices["groups"].setChecked(True)
         editor.tabs.setCurrentIndex(3)
         complete(editor, queued)
         ok("groups expose configuration, omit staggered entry and reuse planned counts",
-           "31 fixtures" in editor.summary.text() and not editor.entry_rows.isVisible()
+           metric(editor, 1) == "31" and not editor.entry_rows.isVisible()
            and editor.flow.signature[0][0] == "Group stage")
         editor.group_boxes["size"].setValue(5)
         complete(editor, queued)
         ok("infeasible group configuration exposes a planner diagnostic", "every selected club" in editor.summary.text())
+        ok("invalid diagram explains the selected field and configured group capacity",
+           "16 clubs selected, 20 places configured" in editor.flow.signature[0][1])
         before = deepcopy(app.project.recipe)
         page.apply_section(section)
         ok("Apply retains invalid drafts atomically", app.project.recipe == before and bool(editor.dirty_keys()))
@@ -162,11 +189,11 @@ def run():
         old_done(old_work(None))
         ok("late worker results are discarded after an edit", not editor._plans)
         complete(editor, queued)
-        ok("double round robin refreshes planned match and date totals", "55 fixtures" in editor.summary.text())
+        ok("double round robin refreshes planned match and date totals", metric(editor, 1) == "55")
         editor.tabs.setCurrentIndex(6)
         editor.group_date_rows.cellWidget(0, 1).edit.setDate(D.CupDate.year.addDays(30))
         complete(editor, queued)
-        ok("manual group dates use the same calendar plan and overview", "Manual calendar" in editor.summary.text()
+        ok("manual group dates use the same calendar plan and overview", "Manual dates" in editor.summary.text()
            and editor.requests[ORIGINAL.code]["group_dates"] == [30, None, None, None, None, None])
         if target := os.environ.get("DOMESTIC_SNAPSHOT"):
             editor.tabs.setCurrentIndex(3)
@@ -174,7 +201,7 @@ def run():
             assert page.grab().save(target)
 
         def fill_dialog(dialog):
-            dialog.kind.setCurrentIndex(dialog.kind.findData("advanced:league"))
+            dialog.kind.setCurrentIndex(dialog.kind.findData("league"))
             dialog.name.setText("Fixture League Cup")
             assert dialog.buttons.button(QDialogButtonBox.Ok).isEnabled()
             return True
@@ -191,7 +218,7 @@ def run():
         editor.entry_rows.cellWidget(1, 1).setValue(2)
         editor.tabs.setCurrentIndex(3)
         complete(editor, queued)
-        ok("division Top N and entry rounds resolve through the planner", "22 participants" in editor.summary.text()
+        ok("division Top N and entry rounds resolve through the planner", metric(editor, 0) == "22"
            and editor.requests[added]["divisions"][1] == {"added": "Primera B", "top": 6, "entry_round": 2}
            and "6 enter: Primera B" in editor.flow.signature[1][1])
         editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("shuffle"))
@@ -241,7 +268,7 @@ def run():
            and not editor.opt_in.isEnabled() and "require FL27" in editor.summary.text())
         dialog = D.AddCupDialog(editor, editor.creation_catalog())
         ok("FL26 Add Cup offers legacy routes only and validates its default name",
-           dialog.kind.count() and all(dialog.kind.itemData(i).startswith("legacy:") for i in range(dialog.kind.count()))
+           dialog.route.startswith("legacy:") and dialog.kind.count() == 3
            and dialog.buttons.button(QDialogButtonBox.Ok).isEnabled())
         dialog.close()
         activate_cups(page, 1)
@@ -254,6 +281,8 @@ def run():
         ok("legacy creation selects the new cup and stages its existing recipe fields",
            editor._active.key == source and editor._active.title == "Fixture Legacy Cup"
            and page.apply_button.isEnabled() and page.current_section() is page.sections[1])
+        ok("pending legacy additions already occupy the National Cup role",
+           "legacy:national" not in editor.creation_catalog()[editor._active.country])
         section = page.sections[1]
         awaiting = section["editor"].draft()
         page.owe(section, awaiting)
