@@ -12,6 +12,70 @@ static int poc_knockout_profile(void)
   return profile > 0;
 }
 
+#ifdef DOMESTIC_POC_CI
+static int poc_ci_hits(uint16_t** vec)
+{
+  if (!vec) return -1;
+  uintptr_t begin = (uintptr_t)vec[0], end = (uintptr_t)vec[1], capacity = (uintptr_t)vec[2];
+  if (begin > end || end > capacity || (!begin && capacity)
+      || ((begin | end | capacity) & 1) || (capacity - begin) / 2 > 65536) return -1;
+  int hits = 0;
+  for (const uint16_t* entry = vec[0]; entry != vec[1]; ++entry) hits += *entry == POC_REG;
+  return hits;
+}
+
+static void poc_ci_phase(uint16_t reg, const unsigned char* row, uintptr_t ra, int hidden)
+{
+  if (reg != POC_REG || *(const uint32_t*)(row + 0x80) != POC_CID || !poc_knockout_profile()) return;
+  static unsigned logged;
+  if (logged++ >= 12) return;
+  logf("DOMESTIC_POC_CI: phase reg %u cid %u region %u phase %#x caller %#llx hidden %d",
+       reg, POC_CID, row[0x2fe], *(const uint32_t*)(row + 0x308) & 0x1f800000u,
+       (unsigned long long)(ra - g_base), hidden);
+}
+
+static void poc_ci_category(void* cat, uint16_t** vec, int before, uintptr_t ra)
+{
+  unsigned region = *(const uint32_t*)cat;
+  if (!poc_knockout_profile() || g_domestic_declared || g_kc.on) return;
+  unsigned char* master = find_rec(POC_REG);
+  unsigned char* league = find_rec(11);
+  if (!master || !league || *(uint16_t*)master != POC_REG || *(uint32_t*)(master + 0x80) != POC_CID
+      || *(uint32_t*)(master + 0x84) != 3 || *(uint16_t*)(master + 0x76) != 0xffff
+      || *(uint32_t*)(league + 0x80) != 130 || master[0x2fe] != 26 || league[0x2fe] != 29)
+    return;
+  int filtered = poc_ci_hits(vec);
+  uint32_t phase = *(uint32_t*)(master + 0x308) & 0x1f800000u;
+  int tie, pre = lpre_of(POC_REG, &tie);
+  if (region == league[0x2fe] && before == 0 && filtered == 0 && (master[0x305] & 1)
+      && phase != 0x11000000u && ci_helper_lpre(POC_CID, ci_live_comp) < 0
+      && (pre < 0 || tie < 0) && (!g_lc_enabled || !lc_hide_category_reg(&g_lc, POC_REG))) {
+    static const unsigned char region_read[] = {0x0f,0xb6,0x81,0xfe,0x02,0,0,0x0f,0x1f,0x44,0,0};
+    static const unsigned char push[] = {0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20};
+    if (memcmp((const void*)(g_base + 0x14ce2d4), region_read, sizeof region_read)
+        || memcmp((const void*)(g_base + PUSH16_RVA), push, sizeof push)) {
+      logf("DOMESTIC_POC_CI: category correction withheld, installed region or vector signature differs");
+      return;
+    }
+    /* The caller owns this vector. Append one regulation through the native
+       vector API to present the cup under the entrants' league category. */
+    unsigned previous = vec[0] ? (unsigned)(vec[1] - vec[0]) : 0;
+    uint64_t prefix = domestic_poc_hash_range((const unsigned char*)vec[0], previous, 2, 0, 0);
+    uint16_t id = POC_REG;
+    ((push16_fn)(uintptr_t)(g_base + PUSH16_RVA))(vec, &id);
+    if (poc_ci_hits(vec) != 1 || (unsigned)(vec[1] - vec[0]) != previous + 1
+        || domestic_poc_hash_range((const unsigned char*)vec[0], previous, 2, 0, 0) != prefix)
+      logf("DOMESTIC_POC_CI: category append failed");
+  }
+  static unsigned logged;
+  if (logged++ < 16)
+    logf("DOMESTIC_POC_CI: category %u reg %u cid %u native-region %u legacy-region %u phase %#x "
+         "before %d filtered %d returned %d caller %#llx",
+         region, POC_REG, POC_CID, master[0x2fe], (*(uint32_t*)(master + 0x30c) >> 7) & 0x3fu,
+         phase, before, filtered, poc_ci_hits(vec), (unsigned long long)(ra - g_base));
+}
+#endif
+
 /* The date hook reads the actual match dates, including after a load.
    The engine allocates and frees the caller's vector, as in kc_dates. */
 static int poc_knockout_dates(uint64_t reg, vec_t* vec, uint64_t* result)

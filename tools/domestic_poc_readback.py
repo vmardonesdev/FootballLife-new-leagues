@@ -75,6 +75,9 @@ def advanced_identity_checkpoint(pid, lab, label, *, direct=False, knockout=Fals
         marker = "DOMESTIC_POC_KO:" if knockout else "DOMESTIC_POC_DIRECT:"
         evidence["probe_log"] = [line for line in log.splitlines() if marker in line]
         if knockout:
+            evidence["competition_info_log"] = [
+                line for line in log.splitlines() if "DOMESTIC_POC_CI:" in line
+            ]
             schedule_raw = bytes.fromhex(evidence.pop("schedule_raw"))
             user = evidence["user_handle"] >> 14
             for fixture in evidence["fixtures"]:

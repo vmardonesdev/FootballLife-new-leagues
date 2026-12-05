@@ -13520,16 +13520,26 @@ static uint32_t ci_live_comp(uint16_t reg)
   return r ? *(uint32_t*)(r + 0x80) : CI_NO_COMP;
 }
 
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT) && defined(DOMESTIC_POC_CI)
+static void poc_ci_phase(uint16_t reg, const unsigned char* row, uintptr_t ra, int hidden);
+static int poc_ci_hits(uint16_t** vec);
+static void poc_ci_category(void* cat, uint16_t** vec, int before, uintptr_t ra);
+#endif
+
 static uint64_t libq_skipph_handler(uint64_t reg)
 {
   unsigned char* r = find_rec((uint16_t)reg);
   if (!r) return 0;
 
-  if ((*(uint32_t*)(r + 0x308) & 0x1f800000u) ==
-      0x11000000u)
-    return 1;
-
   uintptr_t ra = (uintptr_t)__builtin_return_address(0);
+  if ((*(uint32_t*)(r + 0x308) & 0x1f800000u) ==
+      0x11000000u) {
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT) && defined(DOMESTIC_POC_CI)
+    poc_ci_phase((uint16_t)reg, r, ra, 1);
+#endif
+    return 1;
+  }
+
   if (ra != g_base + LIBQ_LIST_RA1 &&
       ra != g_base + LIBQ_LIST_RA2 &&
       ra != g_base + LIBQ_LIST_RA3)
@@ -13537,6 +13547,9 @@ static uint64_t libq_skipph_handler(uint64_t reg)
 
   uint32_t comp = *(uint32_t*)(r + 0x80);
   int i = ci_helper_lpre(comp, ci_live_comp);
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT) && defined(DOMESTIC_POC_CI)
+  poc_ci_phase((uint16_t)reg, r, ra, i >= 0);
+#endif
   if (i < 0) return 0;
 
   static uint32_t said[8]; static int nsaid = 0;
@@ -13653,21 +13666,28 @@ static uint32_t g_catregs_n = 0;
 uint64_t catregs_handler(void* cat, uint16_t** vec)
 {
   uint64_t r = ((catregs_fn)(uintptr_t)g_tramp_catregs)(cat, vec);
-  if (!vec || !vec[0] || (!g_nlpre && !g_lc_enabled)) return r;
-  uint16_t *in = vec[0], *out = vec[0], *end = vec[1];
-  int tie, cut = 0;
-  for (; in < end; in++) {
-    int li = lpre_of(*in, &tie);
-    if ((li >= 0 && tie >= 0) ||
-        (g_lc_enabled && lc_hide_category_reg(&g_lc,*in))) {
-      cut++; continue;
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT) && defined(DOMESTIC_POC_CI)
+  int before = cat && (*(uint32_t*)cat == 26 || *(uint32_t*)cat == 29) ? poc_ci_hits(vec) : -1;
+#endif
+  if (vec && vec[0] && (g_nlpre || g_lc_enabled)) {
+    uint16_t *in = vec[0], *out = vec[0], *end = vec[1];
+    int tie, cut = 0;
+    for (; in < end; in++) {
+      int li = lpre_of(*in, &tie);
+      if ((li >= 0 && tie >= 0) ||
+          (g_lc_enabled && lc_hide_category_reg(&g_lc,*in))) {
+        cut++; continue;
+      }
+      *out++ = *in;
     }
-    *out++ = *in;
+    if (cut) {
+      vec[1] = out;                  /* shorter only: the vector keeps its memory */
+      if (g_catregs_n++ < 4) logf("fl26swiss: Competition Info -- %d pre-round tie(s) left out of a category", cut);
+    }
   }
-  if (cut) {
-    vec[1] = out;                    /* shorter only: the vector keeps its memory */
-    if (g_catregs_n++ < 4) logf("fl26swiss: Competition Info -- %d pre-round tie(s) left out of a category", cut);
-  }
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT) && defined(DOMESTIC_POC_CI)
+  if (before >= 0) poc_ci_category(cat, vec, before, (uintptr_t)__builtin_return_address(0));
+#endif
   return r;
 }
 
