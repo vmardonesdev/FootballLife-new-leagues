@@ -21999,6 +21999,7 @@ static const uint32_t* domestic_native_slot(unsigned char* round, uint16_t reg, 
 static int domestic_native_read(void* ctx, dk_round_key key, unsigned n, dk_fixture* out)
 {
   (void)ctx;
+  if (key.round.rules || key.round.second_day) return 0; /* live rules/second-leg readback are still gated */
   if (!domestic_native_record(key) || !n || n > DK_MAX_ROUND_TIES) return 0;
   uint32_t cap;
   const unsigned char* table = car_matches(&cap); /* shared match-table layout */
@@ -22057,6 +22058,7 @@ static void domestic_native_create(void* ctx, dk_round_key key, unsigned n, unsi
                                    uint32_t (*pairs)[2])
 {
   (void)ctx;
+  if (key.round.rules || key.round.second_day) return; /* never create with unverified live rules */
   const unsigned char* rec = domestic_native_record(key);
   if (!rec || *(const uint16_t*)(rec + 0x2fc) == 0xffff || !(rec[0x305] & 1)
       || !n || n > DK_MAX_ROUND_TIES || index >= n) return;

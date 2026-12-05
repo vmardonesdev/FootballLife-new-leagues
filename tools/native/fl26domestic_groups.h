@@ -154,7 +154,7 @@ static inline int dg_qualify(const dg_stage* stage, const dg_result* rows, unsig
 static inline int dg_progress(const dg_stage* stage, dk_runner* run, const dg_result* rows, unsigned n,
                                uint32_t today, const dk_round_plan* plan, const dk_runtime* io, int create)
 {
-  if (!plan || plan[0].day <= stage->last_day) return DK_ERROR;
+  if (!plan || plan[0].day < stage->last_day + (plan[0].rules ? 3 : 1)) return DK_ERROR;
   domestic_knockout qualified = stage->bracket;
   int status = dg_qualify(stage, rows, n, today, qualified.clubs);
   if (status != DK_FINISHED) return run->cup.edition ? DK_ERROR : status;

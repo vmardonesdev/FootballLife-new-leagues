@@ -3291,12 +3291,15 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
         if code.upper() in seen_codes:
             raise BuildError("Advanced domestic cup %s is listed twice" % code)
         seen_codes.add(code.upper())
-        identity_fields = set(request) - {"divisions", "format", "group_stage"}
+        identity_fields = set(request) - {"divisions", "format", "group_stage", "round_rules", "round_dates", "draw"}
         fmt = request.get("format")
         if "format" in request and (fmt not in ("knockout", "groups_knockout") or "divisions" not in request):
             raise BuildError("%s: advanced cup format must be knockout or groups_knockout with selected divisions" % code)
         if ("group_stage" in request) != (fmt == "groups_knockout"):
             raise BuildError("%s: groups_knockout requires its group_stage configuration" % code)
+        if (("round_rules" in request or "round_dates" in request) and fmt not in ("knockout", "groups_knockout")) or (
+                "draw" in request and fmt != "knockout"):
+            raise BuildError("%s: round rules and dates require a knockout phase and draws require knockout format" % code)
 
         if "original" in request:
             if identity_fields != {"kind", "code", "original"}:
@@ -3332,6 +3335,9 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
             planned[-1]["format"] = request["format"]
         if fmt == "groups_knockout":
             planned[-1]["group_stage"] = request["group_stage"]
+        for option in ("round_rules", "round_dates", "draw"):
+            if option in request:
+                planned[-1][option] = request[option]
     return planned
 
 
@@ -3392,6 +3398,17 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
             elif cup.get("format") == "groups_knockout":
                 from domestic_groups import plan_groups
                 cup["groups_plan"] = plan_groups(cup["group_stage"], cup["participant_count"])
+            if "round_rules" in cup or "round_dates" in cup:
+                from domestic_rules import round_dates, round_rules
+                bracket = cup.get("knockout") or cup["groups_plan"]["knockout"]
+                rules = round_rules(cup.get("round_rules"), len(bracket["rounds"]))
+                if "round_rules" in cup:
+                    cup["round_rules"] = rules
+                if "round_dates" in cup:
+                    cup["round_dates"] = round_dates(cup["round_dates"], rules)
+            if "draw" in cup:
+                from domestic_rules import draw_settings
+                cup["draw"] = draw_settings(cup["draw"])
         except ValueError as exc:
             raise BuildError("%s: %s" % (cup["code"], exc)) from exc
 
