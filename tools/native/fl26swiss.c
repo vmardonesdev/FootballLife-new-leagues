@@ -21928,7 +21928,7 @@ static void sider_site_scan(uint64_t exe_base)
 #define DOMESTIC_ID_LIMIT 1024
 #define DOMESTIC_STAGED_ONLY 93
 #include "fl26domestic.h"
-#include "fl26domestic_knockout.h"
+#include "fl26domestic_runner.h"
 static uint16_t g_domestic_owners[DOMESTIC_ID_LIMIT][2];   /* by regulation: cid, suppress stock */
 static int g_domestic_count;
 static uint16_t g_domestic_door_reg;
@@ -21942,6 +21942,154 @@ static inline int domestic_knockout_init(domestic_knockout* state, const uint32_
       || !words[1] || g_domestic_owners[words[2]][0] != words[1]) return 0;
   return dk_init(state, words, len);
 }
+
+static int domestic_native_kind(unsigned kind)
+{
+  for (unsigned r = 0; r < KC_ROUNDS; r++)
+    for (unsigned c = 0; c < KC_CHUNKS; c++)
+      if (kind && KC_KIND[r][c] == kind) return 1;
+  return 0;
+}
+
+static const unsigned char* domestic_native_record(dk_round_key key)
+{
+  if (!g_base || key.reg >= DOMESTIC_ID_LIMIT || !key.cid
+      || g_domestic_owners[key.reg][0] != key.cid || !domestic_native_kind(key.round.kind)) return 0;
+  const unsigned char* rec = get_rec(key.reg);
+  return rec && *(const uint32_t*)(rec + 0x80) == key.cid
+      && *(const uint16_t*)(rec + 0x76) == 0xffff && *(const uint32_t*)(rec + 0x84) == 3 ? rec : 0;
+}
+
+static const unsigned char* domestic_calendar_day(uint32_t day)
+{
+  unsigned char* own = (unsigned char*)((owner_fn)(uintptr_t)(g_base + OWNER_RVA))();
+  const unsigned char* blk = own ? *(const unsigned char**)(own + 0x48) : 0;
+  if (!blk || lay_today() <= lay_calendar() || lay_day_ids() <= 0) return 0;
+  return blk + lay_calendar() + (size_t)(day % 365) * lay_day_size();
+}
+
+static const uint32_t* domestic_native_slot(unsigned char* round, uint16_t reg, unsigned kind,
+                                            unsigned index, unsigned n)
+{
+  if (!round || *(const uint16_t*)round != reg || (*(const uint32_t*)(round + 0x204) >> 26) != kind) return 0;
+  int slots = ko_slots(round);
+  if (slots > (int)n) return 0;
+  const uint32_t* found = 0;
+  for (int i = 0; i < slots; i++) {
+    const uint32_t* slot = ko_slot(round, i);
+    const uint16_t* ids = (const uint16_t*)(slot + 2);
+    if (((slot[3] >> 22) & 0x1f) != index || ids[0] == 0xffff) continue;
+    if (found || ids[1] != 0xffff) return 0;
+    found = slot;
+  }
+  return found;
+}
+
+static int domestic_native_read(void* ctx, dk_round_key key, unsigned n, dk_fixture* out)
+{
+  (void)ctx;
+  if (!domestic_native_record(key) || !n || n > DK_MAX_ROUND_TIES) return 0;
+  uint32_t cap;
+  const unsigned char* table = car_matches(&cap); /* shared match-table layout */
+  const unsigned char* day = domestic_calendar_day(key.round.day);
+  int now = game_date();
+  if (!table || !day || now < 0) return 0;
+  unsigned char* round = ko_round(key.reg, key.round.kind);
+  if (round) {
+    if (*(const uint16_t*)round != key.reg || (*(const uint32_t*)(round + 0x204) >> 26) != key.round.kind
+        || ko_slots(round) > (int)n) return 0;
+    unsigned indexes = 0;
+    for (int i = 0; i < ko_slots(round); i++) {
+      const uint32_t* slot = ko_slot(round, i);
+      const uint16_t* ids = (const uint16_t*)(slot + 2);
+      unsigned index = (slot[3] >> 22) & 0x1f;
+      if (ids[1] != 0xffff) return 0;
+      if (ids[0] == 0xffff) continue;
+      if (index >= n || (indexes & (1u << index))) return 0;
+      indexes |= 1u << index;
+    }
+  }
+  const unsigned char* linked[DK_MAX_ROUND_TIES] = {0};
+  unsigned known = 0, seen = 0;
+  for (unsigned i = 0; i < n; i++) {
+    out[i] = (dk_fixture){0};
+    const uint32_t* slot = domestic_native_slot(round, key.reg, key.round.kind, i, n);
+    if (!slot) continue;
+    const unsigned char* match = ko_match(*(const uint16_t*)(slot + 2), key.reg);
+    if (!match || match[6] != key.round.kind || ko_mdate(match) != (int)key.round.day
+        || !same_club(slot[0], *(const uint32_t*)(match + 0x14))
+        || !same_club(slot[1], *(const uint32_t*)(match + 0x18))) return 0;
+    uint32_t mid = kc_mid(match), winner = 0;
+    int listed = 0;
+    for (int d = 0; d < lay_day_ids(); d++) listed += lay_day_id(day, d) == mid;
+    if (listed != 1) return 0;
+    int played = (match[7] & 0x40) != 0;
+    if (played && ((unsigned)now < key.round.day || !ko_winner(slot, &winner, key.reg))) return 0;
+    out[i] = (dk_fixture){mid, key.round.day, slot[0] >> 14, slot[1] >> 14,
+                          winner >> 14, played ? DK_PLAYED : DK_PENDING};
+    linked[i] = match;
+    known++;
+  }
+  for (uint32_t i = 0; i < cap; i++) {
+    const unsigned char* match = table + (size_t)i * MATCH_STRIDE;
+    if (kc_mid(match) == 0xffff || *(const uint16_t*)(match + 4) != key.reg || match[6] != key.round.kind)
+      continue;
+    unsigned j = 0;
+    while (j < n && linked[j] != match) j++;
+    if (j == n) return 0;         /* an orphan or an extra fixture is not an absent tie */
+    seen++;
+  }
+  return seen == known;
+}
+
+static void domestic_native_create(void* ctx, dk_round_key key, unsigned n, unsigned index,
+                                   uint32_t (*pairs)[2])
+{
+  (void)ctx;
+  const unsigned char* rec = domestic_native_record(key);
+  if (!rec || *(const uint16_t*)(rec + 0x2fc) == 0xffff || !(rec[0x305] & 1)
+      || !n || n > DK_MAX_ROUND_TIES || index >= n) return;
+  int now = game_date();
+  if (now < 0 || now / 365 != (int)(key.round.day / 365) || now >= (int)key.round.day) return;
+  const unsigned char* day = domestic_calendar_day(key.round.day);
+  if (!day || *(const uint16_t*)(day + lay_day_count()) >= lay_day_ids()) return;
+  int free_slot = 0;
+  for (int d = 0; d < lay_day_ids(); d++) free_slot |= lay_day_id(day, d) == 0xffff;
+  if (!free_slot) return;
+  uint32_t cap;
+  const unsigned char* table = car_matches(&cap);
+  if (!table) return;
+  uint32_t m = 0;
+  while (m < cap && kc_mid(table + (size_t)m * MATCH_STRIDE) != 0xffff) m++;
+  if (m == cap) return;
+  uint32_t handles[2 * DK_MAX_ROUND_TIES];
+  for (unsigned t = 0; t < n; t++)
+    for (unsigned s = 0; s < 2; s++) {
+      uint32_t h = club_of_id(pairs[t][s]);
+      if ((h >> 14) != pairs[t][s]) return;
+      handles[2 * t + s] = h;
+    }
+  u32vec vec = {handles, handles + 2 * n, handles + 2 * n};
+  ((kc_create_fn)(uintptr_t)(g_base + CREATE_RVA))(0, &vec, key.reg, key.round.kind, 2, index);
+  uint32_t* slot = (uint32_t*)domestic_native_slot(ko_round(key.reg, key.round.kind),
+                                                 key.reg, key.round.kind, index, n);
+  if (!slot) return;
+  unsigned char* match = ko_match(*(const uint16_t*)(slot + 2), key.reg);
+  if (!match || match[6] != key.round.kind || (match[7] & 0x40)) return;
+  uint32_t mid = kc_mid(match);
+  const unsigned char* calendar = day - (size_t)(key.round.day % 365) * lay_day_size();
+  for (unsigned d = 0; d < 365; d++)
+    for (int k = 0; k < lay_day_ids(); k++)
+      if (lay_day_id(calendar + (size_t)d * lay_day_size(), k) == mid) return;
+  slot[0] = *(uint32_t*)(match + 0x14) = handles[2 * index];
+  slot[1] = *(uint32_t*)(match + 0x18) = handles[2 * index + 1];
+  unsigned char schedule_ctx[256] = {0};
+  ((kc_sched_fn)(uintptr_t)(g_base + KC_SCHED_RVA))(schedule_ctx, key.round.day % 365, mid);
+}
+
+/* Dormant adapter: installation is still blocked; a live caller must own the
+   registered master and run only on the serialized game thread. */
+static const dk_runtime DOMESTIC_NATIVE_IO = {domestic_native_read, domestic_native_create, 0};
 
 static int domestic_empty_master(const unsigned char* row, uint16_t reg, uint16_t cid)
 {
