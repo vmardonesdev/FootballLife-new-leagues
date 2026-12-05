@@ -8,24 +8,27 @@ import tempfile
 from contextlib import ExitStack
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QPushButton
 
 from test_cups_page import App, B, Cups, activate_cups, ok, qa, recipe
 from test_advanced_domestic_cups import competition, regulation
 from modstudio.pages import domestic as D
 
 
-TOP = D.Division(("original", 67), "Liga de Primera", "Chile", 4, "calendar")
-LOWER = D.Division(("added", "Primera B"), "Primera B", "Chile", 4, "calendar")
+TOP = D.Division(("original", 67), "Liga de Primera", "Chile", 4, "calendar", 16)
+LOWER = D.Division(("added", "Primera B"), "Primera B", "Chile", 4, "calendar", 12)
 ORIGINAL = D.Competition(("original", 56), "Copa Chile", "Chile", 4, 56, 68, "CHILE_D1_CUP", True)
 SUPER = D.Competition(("original", 80), "Supercopa", "Chile", 4, 80, 93, "CHILE_SUPER_CUP")
+FIJI = D.Competition(("original", 81), "Fiji Cup", "Fiji", 5, 81, 94, "FIJI_CUP")
+NZ = D.Competition(("original", 82), "New Zealand Cup", "New Zealand", 5, 82, 95, "NZ_CUP")
 GAME = [(67, 55, "Liga de Primera", list(range(1, 17)))]
 REGS = {67: regulation(55, 67, "Liga de Primera", 16, league=True), 68: regulation(56, 68, "Copa Chile", 32)}
 COMPS = competition(55, "CHILE_D1_LEAGUE") + competition(56, "CHILE_D1_CUP")
 REGIONS = {55: 18, 56: 18}
 
 
-def preview(draft, base):
+def preview(draft, base, _player_check):
     cups = B.B.plan_advanced_domestic_cups(draft, COMPS, REGS, REGIONS)
     B.B.plan_domestic_participants(cups, draft, base, [dict(name="Primera B", rid=370, cid=305, region=18, clubs=12)],
                                    REGS, REGIONS)
@@ -37,6 +40,7 @@ def controls(fl27):
     app.project.path = None
     app.project.recipe = recipe()
     app.project.confeds["Chile"] = 4
+    app.project.confeds.update({"Fiji": 7, "New Zealand": 7})
     app.project._forget()
     page = app.cups = Cups(app)
     page.resize(1120, 680)
@@ -57,7 +61,7 @@ def run():
     queued = []
     with ExitStack() as stack:
         for obj, name, kwargs in (
-            (D, "domestic_catalog", {"return_value": ([TOP, LOWER], [ORIGINAL, SUPER], {67: "Chile"})}),
+            (D, "domestic_catalog", {"return_value": ([TOP, LOWER], [ORIGINAL, SUPER, FIJI, NZ], {67: "Chile"})}),
             (D, "competition_preview", {"side_effect": preview}),
             (D, "run_job", {"side_effect": lambda fn, done, failed: queued.append((fn, done))}),
             (B.B, "game_leagues", {"return_value": GAME}),
@@ -69,7 +73,31 @@ def run():
         section = page.domestic_section
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         ok("search contains one Domestic competition tree and a resizable detail splitter",
-           editor.splitter.count() == 2 and editor.items[ORIGINAL.key].parent().text(0) == "Chile")
+           editor.splitter.count() == 3 and editor.items[ORIGINAL.key].parent().text(0) == "Chile"
+           and editor.splitter.widget(2) is editor.overview)
+        ok("Pacific countries use the shared Oceania group",
+           all(editor.items[c.key].parent().parent().text(0) == "Oceania" for c in (FIJI, NZ)))
+        icon = QPixmap(30, 20)
+        icon.fill()
+        with patch.object(D.league_artwork, "for_game", return_value=type("Artwork", (), {
+                "preview": lambda _self, cid, _size: icon if cid == ORIGINAL.cid else None})()):
+            editor.update_artwork()
+        ok("visible leaves and the permanent header use shared competition artwork",
+           not editor.items[ORIGINAL.key].icon(0).isNull() and editor.heading_logo.isVisible())
+        editor.flag_cache = type("Flags", (), {"icons": {("Fiji", 0): QIcon(icon)}})()
+        editor.update_flags()
+        ok("country rows use cached flag previews", not editor.items[FIJI.key].parent().icon(0).isNull())
+        editor.flag_cache = None
+        ok("disabled potential cups stay out of the tree",
+           any(not c.enabled for c in editor._legacy) and
+           all(c.key not in editor.items for c in editor._legacy if not c.enabled))
+        ok("Add Cup sits between Apply and More",
+           page.actions.indexOf(page.add_cup) == page.actions.indexOf(page.apply_button) + 1
+           and page.actions.indexOf(page.more_button) == page.actions.indexOf(page.add_cup) + 1
+           and page.add_cup.objectName() == "primary")
+        page.show_international()
+        ok("International has no Domestic Add Cup action", page.add_cup.isHidden())
+        page.show_domestic()
         editor.search.setText("Supercopa")
         ok("search filters across both legacy and original competition leaves",
            editor.items[ORIGINAL.key].isHidden() and not editor.items[SUPER.key].isHidden())
@@ -79,16 +107,33 @@ def run():
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         editor.opt_in.setChecked(True)
         ok("original can be opted in without being deletable or changing its identity",
-           not editor.remove.isEnabled() and editor.requests[ORIGINAL.code]["original"] == {"cid": 56, "reg": 68})
+           page.remove_cup not in page.more_button.menu().actions()
+           and editor.requests[ORIGINAL.code]["original"] == {"cid": 56, "reg": 68})
         ok("approved internal tabs present", [editor.tabs.tabText(i) for i in range(editor.tabs.count())] ==
            ["General", "Format", "Participants", "Structure", "Rules", "Draw", "Calendar"])
         ok("ordinary draft editing has not called the planner synchronously", not queued and not editor._plans)
+        editor.tabs.setCurrentIndex(3)
         complete(editor, queued)
         ok("summary reflects real planner field, rounds and matches", "16 participants" in editor.summary.text()
-           and "4 knockout rounds" in editor.summary.text() and "15 fixtures" in editor.summary.text())
+           and "4 knockout rounds" in editor.summary.text() and "15 fixtures" in editor.summary.text()
+           and editor.flow.signature[-1][0] == "Final")
+        ok("navigating Structure leaves calendar editors unmounted", not editor.date_rows.rowCount())
+        editor.tabs.setCurrentIndex(6)
+        controls_before, flow_before = editor.round_controls, editor.flow.signature
+        editor.check_plan()
+        ok("identical checks reuse the completed result with no background job or widget rebuild",
+           not queued and editor.round_controls is controls_before and editor.flow.signature is flow_before)
+        ok("automatic calendar dates use planner suggestions and preserve null native days",
+           editor.round_controls[0][-2].day() is None
+           and editor.round_controls[0][-2].edit.specialValueText() != "Automatic")
         editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("regional"))
         complete(editor, queued)
         ok("regional setup requires club-region evidence", "Load a club-region map" in editor.summary.text())
+        ok("draw validation changes retain round controls and do not rerun Builder",
+           editor.round_controls is controls_before and D.competition_preview.call_count == 1)
+        with patch.object(editor, "plan_inputs", return_value=(*editor.plan_inputs(), "changed native table")):
+            complete(editor, queued)
+        ok("game table changes invalidate the reusable Builder shape", D.competition_preview.call_count == 2)
         with tempfile.TemporaryDirectory(prefix="domestic-regions-") as folder:
             path = Path(folder, "regions.json")
             path.write_text(json.dumps({str(i): "North" if i <= 8 else "South" for i in range(1, 17)}), encoding="utf-8")
@@ -98,11 +143,12 @@ def run():
         ok("imported regions are stored with the draw and checked against opening entrants",
            len(editor.requests[ORIGINAL.code]["draw"]["regions"]) == 16 and "15 fixtures" in editor.summary.text())
 
-        editor.mode.setCurrentIndex(editor.mode.findData("groups"))
+        editor.mode.choices["groups"].setChecked(True)
         editor.tabs.setCurrentIndex(3)
         complete(editor, queued)
         ok("groups expose configuration, omit staggered entry and reuse planned counts",
-           "31 fixtures" in editor.summary.text() and not editor.entry_rows.isVisible())
+           "31 fixtures" in editor.summary.text() and not editor.entry_rows.isVisible()
+           and editor.flow.signature[0][0] == "Group stage")
         editor.group_boxes["size"].setValue(5)
         complete(editor, queued)
         ok("infeasible group configuration exposes a planner diagnostic", "every selected club" in editor.summary.text())
@@ -117,38 +163,49 @@ def run():
         ok("late worker results are discarded after an edit", not editor._plans)
         complete(editor, queued)
         ok("double round robin refreshes planned match and date totals", "55 fixtures" in editor.summary.text())
-        editor.group_date_rows.cellWidget(0, 1).setValue(30)
+        editor.tabs.setCurrentIndex(6)
+        editor.group_date_rows.cellWidget(0, 1).edit.setDate(D.CupDate.year.addDays(30))
         complete(editor, queued)
-        ok("manual group dates use the same calendar plan and overview", "Manual dates" in editor.summary.text()
+        ok("manual group dates use the same calendar plan and overview", "Manual calendar" in editor.summary.text()
            and editor.requests[ORIGINAL.code]["group_dates"] == [30, None, None, None, None, None])
         if target := os.environ.get("DOMESTIC_SNAPSHOT"):
             editor.tabs.setCurrentIndex(3)
             qa.processEvents()
             assert page.grab().save(target)
 
-        editor.create_competition("Chile", "league", "Fixture League Cup")
+        def fill_dialog(dialog):
+            dialog.kind.setCurrentIndex(dialog.kind.findData("advanced:league"))
+            dialog.name.setText("Fixture League Cup")
+            assert dialog.buttons.button(QDialogButtonBox.Ok).isEnabled()
+            return True
+
+        with patch.object(D.AddCupDialog, "exec", fill_dialog):
+            page.add_cup.click()
         added = editor._active.code
-        ok("new cups have stable generated identities and are removable", editor.remove.isEnabled()
+        ok("new cups have stable generated identities and are removable", page.remove_cup in page.more_button.menu().actions()
            and added.startswith("FL_ADV_") and added != ORIGINAL.code)
         lower = next(item for item in editor.division_controls if item[0] == LOWER)
         lower[1].setChecked(True)
         lower[2].setValue(6)
-        editor.mode.setCurrentIndex(editor.mode.findData("staggered"))
+        editor.mode.choices["staggered"].setChecked(True)
         editor.entry_rows.cellWidget(1, 1).setValue(2)
+        editor.tabs.setCurrentIndex(3)
         complete(editor, queued)
         ok("division Top N and entry rounds resolve through the planner", "22 participants" in editor.summary.text()
-           and editor.requests[added]["divisions"][1] == {"added": "Primera B", "top": 6, "entry_round": 2})
+           and editor.requests[added]["divisions"][1] == {"added": "Primera B", "top": 6, "entry_round": 2}
+           and "6 enter: Primera B" in editor.flow.signature[1][1])
         editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("shuffle"))
         editor.seed.setValue(42)
+        editor.tabs.setCurrentIndex(6)
         legs, venue, _extra, _pens, first, second = editor.round_controls[0]
         legs.setValue(2)
         venue.setCurrentIndex(venue.findData("neutral"))
-        first.setValue(8)
-        second.setValue(10)
+        first.edit.setDate(D.CupDate.year.addDays(8))
+        second.edit.setDate(D.CupDate.year.addDays(10))
         complete(editor, queued)
         ok("rules, draw and manual dates reach planner validation", "preceding rounds or legs" in editor.summary.text()
            and editor.requests[added]["draw"]["seed"] == 42)
-        editor.round_controls[0][5].setValue(11)
+        editor.round_controls[0][5].edit.setDate(D.CupDate.year.addDays(11))
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         ok("switching competition and tabs preserves drafts", editor.requests[ORIGINAL.code]["group_stage"]["legs"] == 2
            and added in editor.requests)
@@ -165,10 +222,11 @@ def run():
         editor = section["editor"]
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         editor.set_identity("name", "Copa Chile Revised")
-        editor.opt_in.setChecked(False)
+        next(button for button in editor.tabs.findChildren(QPushButton)
+             if button.text() == "Restore Original Format").click()
         editor.tree.setCurrentItem(editor.items[("advanced", added)])
         with patch.object(D, "ask", return_value=True):
-            editor.remove.click()
+            page.remove_cup.trigger()
         page.apply_section(section)
         qa.processEvents()
         ok("restore and remove clear only the advanced configurations", "advanced_domestic_cups" not in app.project.recipe
@@ -179,12 +237,34 @@ def run():
         platform.return_value = False
         app, page, editor = controls(False)
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
-        ok("FL26 displays compatibility guidance and disables new advanced edits", not editor.add.isEnabled()
+        ok("FL26 displays compatibility guidance and keeps legacy creation enabled", page.add_cup.isEnabled()
            and not editor.opt_in.isEnabled() and "require FL27" in editor.summary.text())
+        dialog = D.AddCupDialog(editor, editor.creation_catalog())
+        ok("FL26 Add Cup offers legacy routes only and validates its default name",
+           dialog.kind.count() and all(dialog.kind.itemData(i).startswith("legacy:") for i in range(dialog.kind.count()))
+           and dialog.buttons.button(QDialogButtonBox.Ok).isEnabled())
+        dialog.close()
         activate_cups(page, 1)
         field = editor.right.findChild(QLineEdit)
         field.setText("Edited legacy cup")
         ok("legacy competition remains editable in the Domestic detail on FL26", page.apply_button.isEnabled())
+        source = next(key for choices in editor.creation_catalog().values() for kind, hosts in choices.items()
+                      for key, _ in hosts if kind == "legacy:national")
+        editor.create_legacy(source, "Fixture Legacy Cup")
+        ok("legacy creation selects the new cup and stages its existing recipe fields",
+           editor._active.key == source and editor._active.title == "Fixture Legacy Cup"
+           and page.apply_button.isEnabled() and page.current_section() is page.sections[1])
+        section = page.sections[1]
+        awaiting = section["editor"].draft()
+        page.owe(section, awaiting)
+        editor.refresh_legacy(None)
+        ok("a deferred new legacy draft remains discoverable before the old editor mounts",
+           source in editor.items and editor.entries[source].title == "Fixture Legacy Cup")
+        editor.select(editor.items[source], force=True)
+        with patch.object(D, "ask", return_value=True):
+            page.remove_cup.trigger()
+        ok("removing an unapplied legacy cup removes its leaf and disables only that draft",
+           source not in editor.items and not editor.legacy_cells(source)[1][0].isChecked())
         page.close()
 
 

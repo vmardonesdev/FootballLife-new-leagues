@@ -6,6 +6,15 @@ from hashlib import sha256
 RULE_EXPLICIT, RULE_REVERSE, RULE_NEUTRAL, RULE_EXTRA_TIME, RULE_PENALTIES = (1, 2, 4, 8, 16)
 
 
+def validate_phase_options(request):
+    fmt = request.get("format")
+    if (("round_rules" in request or "round_dates" in request) and fmt not in ("knockout", "groups_knockout")) or (
+            "draw" in request and fmt != "knockout"):
+        raise ValueError("round rules and dates require a knockout phase and draws require knockout format")
+    if "group_dates" in request and fmt != "groups_knockout":
+        raise ValueError("group dates require a group stage")
+
+
 def round_rules(spec, rounds):
     if spec is None:
         spec = [{} for _ in range(rounds)]

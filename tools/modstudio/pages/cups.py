@@ -2,6 +2,7 @@
 import os
 from copy import deepcopy
 from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QSizePolicy, QMessageBox)
 from ..i18n import _
 from .. import filecache, i18n, theme, qualification_data as Q
@@ -39,11 +40,15 @@ class Cups(BuilderPage):
         self.outer.setSpacing(6)
         self.discard_button = self.action("Discard changes", lambda: self.discard_section(self.current_section()))
         self.apply_button = self.action("Apply", lambda: self.apply_section(self.current_section()), "primary")
+        self.add_cup = self.action("Add Cup", self.add_domestic_cup, "primary")
+        self.add_cup.setEnabled(False)
         self.discard_button.setEnabled(False)
         self.apply_button.setEnabled(False)
         self.more_button = self.more([("Competition names", lambda: app.page("NewLeagues").competition_names()),
                    ("Competition IDs", lambda: app.page("NewLeagues").competition_ids()),
                    ("Trophies", lambda: app.open_page("Trophies"))])
+        self.remove_cup = QAction(_("Remove Cup"), self)
+        self.remove_cup.triggered.connect(self.remove_domestic_cup)
         # Keep the shared theme's original action dimensions and the 8px
         # title/help separation, independent of the page's vertical spacing.
         self.outer.takeAt(0)
@@ -111,6 +116,29 @@ class Cups(BuilderPage):
     def domestic_selection_changed(self):
         if dict.get(self.domestic_section, "editor") is not None:
             self.update_buttons(self.current_section())
+        self.update_cup_actions()
+
+    def update_cup_actions(self):
+        domestic = self.tabs.currentWidget() is self.domestic_section["body"]
+        editor = dict.get(self.domestic_section, "editor") if domestic else None
+        self.add_cup.setVisible(domestic)
+        self.add_cup.setEnabled(bool(editor and editor.can_add))
+        menu = self.more_button.menu()
+        if editor and editor.removable():
+            if self.remove_cup not in menu.actions():
+                menu.addAction(self.remove_cup)
+        else:
+            menu.removeAction(self.remove_cup)
+
+    def add_domestic_cup(self):
+        editor = self.domestic_section["editor"]
+        if editor is not None:
+            editor.add_competition()
+
+    def remove_domestic_cup(self):
+        editor = self.domestic_section["editor"]
+        if editor is not None:
+            editor.remove_competition()
 
     def show_international(self):
         """the International tab (the old Leagues > More > Club World Cup comes here)"""
@@ -135,6 +163,7 @@ class Cups(BuilderPage):
         self.tabs.updateGeometry()
         self.tab_sections[self.tabs.currentIndex()]["editor"]  # pay the visible editor's deferred load
         self.update_buttons(self.current_section())
+        self.update_cup_actions()
 
     def sync_international_plan(self):
         continental = dict.get(self.continental_section, "editor")
@@ -286,6 +315,8 @@ class Cups(BuilderPage):
             section["layout"].addWidget(editor, 1)
             self.update_section(section)
         self.update_buttons(section)
+        if section is self.domestic_section:
+            self.update_cup_actions()
         # Snapshot only this section's small input projection; unrelated player/
         # team data is never copied. Widget drafts have their own conflict baseline.
         section["inputs"] = deepcopy(self.section_inputs(section, self.table_inputs()))

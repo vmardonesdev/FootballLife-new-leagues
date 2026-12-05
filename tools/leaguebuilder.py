@@ -3267,6 +3267,7 @@ def home_cup(regrow, region_of_cid, region):
 
 
 def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
+    from domestic_rules import validate_phase_options
     """Resolve opted-in identities without allocating IDs or changing stock ownership."""
     requests = recipe.get("advanced_domestic_cups", [])
     if not isinstance(requests, list):
@@ -3298,11 +3299,10 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
             raise BuildError("%s: advanced cup format must be knockout or groups_knockout with selected divisions" % code)
         if ("group_stage" in request) != (fmt == "groups_knockout"):
             raise BuildError("%s: groups_knockout requires its group_stage configuration" % code)
-        if (("round_rules" in request or "round_dates" in request) and fmt not in ("knockout", "groups_knockout")) or (
-                "draw" in request and fmt != "knockout"):
-            raise BuildError("%s: round rules and dates require a knockout phase and draws require knockout format" % code)
-        if "group_dates" in request and fmt != "groups_knockout":
-            raise BuildError("%s: group dates require a group stage" % code)
+        try:
+            validate_phase_options(request)
+        except ValueError as exc:
+            raise BuildError("%s: %s" % (code, exc)) from exc
 
         if "original" in request:
             if identity_fields != {"kind", "code", "original"}:
