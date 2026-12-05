@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QThreadPool
+from PySide6.QtCore import QPoint, QThreadPool
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel
@@ -32,13 +32,18 @@ def settle(editor):
     raise RuntimeError("Domestic preview timed out")
 
 
-def capture(window, output, dialog=None):
+def capture(window, output, dialog=None, *, popup=None, anchor=None):
     QTest.qWait(200)
     image = window.grab()
     if dialog:
         overlay = dialog.grab()
         painter = QPainter(image)
         painter.drawPixmap((image.width() - overlay.width()) // 2, (image.height() - overlay.height()) // 2, overlay)
+        painter.end()
+    if popup:
+        painter = QPainter(image)
+        position = window.mapFromGlobal(anchor.mapToGlobal(QPoint(0, anchor.height())))
+        painter.drawPixmap(position, popup.grab())
         painter.end()
     if not image.save(str(output)):
         raise OSError(f"Could not save {output}")
@@ -109,6 +114,20 @@ def main():
                 capture(window, args.output / "setup-format-and-draw.png")
                 editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
                 capture(window, args.output / "diagram-flexible.png")
+                legs = editor.round_controls[0][0]
+                legs.setCurrentIndex(legs.findData(2))
+                settle(editor)
+                capture(window, args.output / "rounds-two-legs.png")
+                editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
+                assert not editor.date_rows.isColumnHidden(2)
+                planned = editor._plans[editor._active.code]["automatic_round_dates"][0][0]
+                editor.round_controls[0][-2].edit.setDate(D.CupDate.year.addDays(planned % 365))
+                settle(editor)
+                assert "Mixed scheduling" in editor.calendar_mode.text()
+                capture(window, args.output / "calendar-mixed-legs.png")
+                editor.reset_rounds()
+                editor.reset_dates()
+                settle(editor)
                 window.resize(1920, 1080)
                 for mode in ("staggered", "groups"):
                     editor.tabs.setCurrentIndex(0)
@@ -126,6 +145,12 @@ def main():
                     capture(window, args.output / f"diagram-{mode}.png")
                     if mode == "staggered":
                         editor.tabs.setCurrentIndex(1)
+                        picker = editor.entry_controls[("added", "Primera B")]
+                        picker.showPopup()
+                        QTest.qWait(150)
+                        assert picker.view().verticalScrollBar().maximum() > 0
+                        capture(window, args.output / "entry-round-popup.png", popup=picker.view().window(), anchor=picker)
+                        picker.hidePopup()
                         capture(window, args.output / "participants-staggered.png")
                 window.resize(1280, 800)
                 editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
@@ -149,6 +174,7 @@ def main():
                 editor.tree.setCurrentItem(classic)
                 editor.tree.scrollToItem(classic)
                 assert not editor.metrics.isVisible() and not editor.diagram_title.isVisible()
+                assert "keeps its existing identity" in " ".join(label.text() for label in editor.right.findChildren(QLabel))
                 if retained:
                     assert not classic.icon(0).isNull() and not editor.original_logo.view.pixmap().isNull()
                 capture(window, args.output / "classic-cup.png")
@@ -185,6 +211,10 @@ def verify_fa_transitions(page, window, output, artwork):
     with patch.object(D.league_artwork, "for_game", return_value=cache), patch.object(D, "ask", return_value=True):
         editor.opt_in.setChecked(True)
         editor.tabs.setCurrentIndex(1)
+        settle(editor)
+        assert metric_value(editor, 0) == "44"
+        assert all(checked.isChecked() for _division, checked, _selection in editor.division_controls)
+        capture(window, output / "fa-cup-initial-participants.png")
         if artwork:
             assert all(not logo.pixmap().isNull() for logo in editor.division_logos)
         editor.opt_in.setChecked(False)
@@ -198,6 +228,10 @@ def verify_fa_transitions(page, window, output, artwork):
         assert row_names[0:2] == ["Premier League", "EFL Championship"], row_names
         capture(window, output / "participants-after-restore.png")
         editor.opt_in.setChecked(False)
+
+
+def metric_value(editor, index):
+    return editor.metrics.cards[index].value.text()
 
 
 def verify_artwork_transaction(page, project, folder):

@@ -1699,9 +1699,12 @@ def text(b):
 def game_leagues(base):
     """[(reg id, competition id, name, [team ids])] of every league in the tables -- the
     regulations of type 4 that are not a split phase, with the clubs entered in them"""
-    comp, regs, ents = (M.load(base, n) for n in
-                        ("Competition.bin", "CompetitionRegulation.bin", "CompetitionEntry.bin"))
-    by_cid = competition_entry_teams(ents)
+    regs, ents = (M.load(base, n) for n in ("CompetitionRegulation.bin", "CompetitionEntry.bin"))
+    return game_league_rows(regs, competition_entry_teams(ents))
+
+
+def game_league_rows(regs, by_cid):
+    """The same league catalog for callers that already loaded these tables."""
     out, seen = [], set()
     for i in range(len(regs) // M.REG):
         g = regs[i * M.REG:(i + 1) * M.REG]

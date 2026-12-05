@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialogButtonBox, QFormLayout, QGridLayout,
-                               QFrame, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QToolButton,
+                               QFrame, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QSpinBox, QToolButton,
                                QVBoxLayout, QWidget)
 
 from ..country_picker import CountryChoice, CountryPicker
@@ -79,7 +79,18 @@ def choice(values, selected):
     for value, label in values:
         box.addItem(label, value)
     box.setCurrentIndex(box.findData(selected))
+    if box.count() > 7:
+        bound_popup(box)
     return box
+
+
+def bound_popup(box):
+    box.setMaxVisibleItems(7)
+    box.setStyleSheet("QComboBox { combobox-popup: 0; }")
+
+
+BEST_PLACED_HELP = ("Selects the best eligible clubs from completed previous-edition standings that still belong "
+                    "to this division. Use All Teams if prior standings are unavailable in the first edition.")
 
 
 class ClubSelection(QWidget):
@@ -87,10 +98,12 @@ class ClubSelection(QWidget):
 
     def __init__(self, maximum, count):
         super().__init__()
-        self.maximum = maximum
-        self.mode = choice(((0, _("All Teams")), (1, _("Top N"))), int(bool(count)))
-        self.number = QComboBox()
-        self.number.setAccessibleName(_("Top N club count"))
+        self.mode = choice(((0, _("All Teams")), (1, _("Best Placed Teams"))), int(bool(count)))
+        self.number = QSpinBox(minimum=1, maximum=maximum, value=count or 1)
+        self.number.setMaximumWidth(65)
+        self.number.setAccessibleName(_("Best placed club count"))
+        self.number.setToolTip(_(BEST_PLACED_HELP))
+        self.mode.setItemData(1, _(BEST_PLACED_HELP), Qt.ToolTipRole)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(5)
@@ -98,28 +111,21 @@ class ClubSelection(QWidget):
         layout.addWidget(self.number)
         self.setValue(count)
         self.mode.currentIndexChanged.connect(self.mode_changed)
-        self.number.currentIndexChanged.connect(self.changed)
-
-    def show_count(self, visible):
-        if visible and not self.number.count():
-            for n in range(1, self.maximum + 1):
-                self.number.addItem(str(n), n)
-        self.number.setVisible(visible)
+        self.number.valueChanged.connect(self.changed)
 
     def mode_changed(self):
-        with QSignalBlocker(self.number):
-            self.show_count(bool(self.mode.currentData()))
+        self.number.setVisible(bool(self.mode.currentData()))
         self.changed.emit()
 
     def value(self):
-        return self.number.currentData() if self.mode.currentData() else 0
+        return self.number.value() if self.mode.currentData() else 0
 
     def setValue(self, count):
         with QSignalBlocker(self.mode), QSignalBlocker(self.number):
             self.mode.setCurrentIndex(self.mode.findData(int(bool(count))))
-            self.show_count(bool(count))
+            self.number.setVisible(bool(count))
             if count:
-                self.number.setCurrentIndex(self.number.findData(count))
+                self.number.setValue(count)
         self.changed.emit()
 
 
@@ -134,22 +140,30 @@ class CupDate(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
         self.edit = MonthDayEdit(-1 if day is None else day, first=-1)
-        self.edit.setSpecialValueText(_("Automatic"))
-        self.edit.dateChanged.connect(self.changed)
+        self.edit.setSpecialValueText("—")
+        self.edit.dateChanged.connect(self.date_changed)
+        self.status = hint("")
+        self.status.setFixedWidth(44)
+        layout.addWidget(self.status)
         layout.addWidget(self.edit, 1)
         clear = QToolButton(text="×")
         clear.setAccessibleName(_("Use automatic date"))
-        clear.setToolTip(_("Use automatic date"))
+        clear.setToolTip(_("Clear this manual override and use an automatic date"))
         clear.clicked.connect(lambda: self.edit.setDate(self.auto))
         layout.addWidget(clear)
+        self.date_changed()
 
     def day(self):
         date = self.edit.date()
         return None if date == self.auto else self.edit.day()
 
+    def date_changed(self):
+        self.status.setText(_("Auto") if self.day() is None else _("Manual"))
+        self.changed.emit()
+
     def suggest(self, day):
         date = None if day is None else self.edit.locale().toString(self.year.addDays(day % 365), self.edit.displayFormat())
-        text = _("Auto · %s") % date if date else _("Automatic")
+        text = date or "—"
         if self.edit.specialValueText() != text:
             self.edit.setSpecialValueText(text)
             self.edit.setToolTip(_("Estimated date · %s") % date
@@ -184,6 +198,7 @@ class AddCupDialog(Dialog):
         self.format_help.setWordWrap(True)
         self.form.addRow(self.format_help)
         self.host = QComboBox()
+        bound_popup(self.host)
         self.form.addRow(_("Division"), self.host)
         self.name = QLineEdit()
         self.form.addRow(_("Name"), self.name)
@@ -244,9 +259,15 @@ class AddCupDialog(Dialog):
             if self.route.startswith("advanced:") else
             _("Classic format · Uses the existing Mod Studio cup rules and can be built.") if self.route else "")
         self.host.clear()
-        for key, label in sorted(self.options.get(self.route, ()), key=lambda item: search_text(item[1])):
+        hosts = self.options.get(self.route, ())
+        if self.route.startswith("advanced:"):
+            ranks = {d.source: self.editor.division_rank(d) for d in self.editor.divisions}
+            hosts = sorted(hosts, key=lambda item: ranks[item[0]])
+        else:
+            hosts = sorted(hosts, key=lambda item: search_text(item[1]))
+        for key, label in hosts:
             self.host.addItem(label, key)
-        self.form.setRowVisible(self.host, self.route.startswith("legacy:") and self.host.count() > 1)
+        self.form.setRowVisible(self.host, not self.route.startswith("advanced:national") and self.host.count() > 1)
         self.refresh_name()
 
     def refresh_name(self, *_args):

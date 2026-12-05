@@ -76,6 +76,15 @@ class DomesticCupIdentity(unittest.TestCase):
         self.assertEqual(self.resolve(), [])
         B.require_advanced_domestic_cup_runtime([])
 
+    def test_generated_classic_slots_have_no_in_place_advanced_route(self):
+        for kind, code in (("national", "FL_ALBANIA_CUP"), ("league", "FL_G067_LCUP")):
+            with self.subTest(kind=kind):
+                # These rows are allocated by Classic later, outside the shipped tables.
+                with self.assertRaisesRegex(B.BuildError, "no longer matches the original tables"):
+                    self.resolve({"kind": kind, "code": code, "original": {"cid": 130, "reg": 255}})
+                with self.assertRaisesRegex(B.BuildError, "FL_ADV_"):
+                    self.resolve({"kind": kind, "code": code, "name": "Generated Classic cup"})
+
     def test_recipe_round_trip_keeps_the_opt_in(self):
         settings = {"advanced_domestic_cups": [self.original, self.new],
                     "game_europe": {"67": [[0, 3]]}}

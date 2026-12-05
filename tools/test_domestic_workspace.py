@@ -133,6 +133,8 @@ def run():
         editor._timer.stop()
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         editor.opt_in.setChecked(True)
+        ok("manual check lives beside status in the overview", editor.overview.isAncestorOf(editor.check)
+           and not editor.tabs.isAncestorOf(editor.check))
         ok("original can be opted in without being deletable or changing its identity",
            page.remove_cup not in page.more_button.menu().actions()
            and editor.requests[ORIGINAL.code]["original"] == {"cid": 56, "reg": 68})
@@ -158,7 +160,8 @@ def run():
            editor.round_controls[0][-2].day() is None
            and editor.round_controls[0][-2].edit.specialValueText() != "Automatic")
         ok("single-leg returns have no date editor and show Not applicable",
-           editor.round_controls[0][5] is None and editor.date_rows.cellWidget(0, 2).currentWidget().text() == "Not applicable")
+           editor.round_controls[0][5] is None and editor.date_rows.cellWidget(0, 2).currentWidget().text() == "Not applicable"
+           and editor.date_rows.isColumnHidden(2))
         editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("regional"))
         complete(editor, queued)
         ok("regional setup requires club-region evidence", "Load a club-region map" in editor.summary.text())
@@ -226,9 +229,12 @@ def run():
         editor.entry_controls[LOWER.source].setCurrentIndex(1)
         editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
         complete(editor, queued)
-        ok("division Top N and entry rounds resolve through the planner", metric(editor, 0) == "22"
+        ok("Best Placed Teams uses a bounded numeric count and preserves the planner source", metric(editor, 0) == "22"
            and editor.requests[added]["divisions"][1] == {"added": "Primera B", "top": 6, "entry_round": 2}
-           and "6 enter: Primera B" in editor.flow.signature[1][2:])
+           and "6 enter: Primera B" in editor.flow.signature[1][2:] and lower[2].number.maximum() == LOWER.clubs
+           and lower[2].mode.currentText() == "Best Placed Teams")
+        ok("entry round popup uses the seven-row vertical bound",
+           editor.entry_controls[LOWER.source].maxVisibleItems() == 7)
         ok("participant capacity is visible and tracks selected divisions",
            "22 / 128 participants" in editor.participant_total.text() and "2 divisions" in editor.participant_total.text())
         editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("shuffle"))
@@ -380,7 +386,9 @@ def transitions():
         complete(editor, queued)
         ok("resetting rules preserves saved return-leg dates and reports an actionable conflict",
            editor.requests[ORIGINAL.code]["round_dates"] == schedule
-           and "saved return date with single-leg rules" in editor.summary.text())
+           and "saved return date with single-leg rules" in editor.summary.text()
+           and not editor.date_rows.isColumnHidden(2)
+           and "Saved date conflict" in editor.date_rows.cellWidget(0, 2).currentWidget().text())
         legs = editor.round_controls[0][0]
         legs.setCurrentIndex(legs.findData(2))
         rules = deepcopy(editor.requests[ORIGINAL.code]["round_rules"])
@@ -427,6 +435,32 @@ def worker_shutdown():
            not editor._checking and not editor._timer.isActive() and not editor._plans)
 
 
+def initialization():
+    top, lower = replace(TOP, tier=1), replace(LOWER, tier=2, parent=TOP.source)
+    members = [(lower.source, [3, 4]), (top.source, [1, 2])]
+    ok("a complete original field preserves cohort order",
+       D.stock_divisions([1, 2, 3, 4], members) == (lower.source, top.source))
+    ok("partial and ambiguous original fields require the documented fallback",
+       not D.stock_divisions([1, 2, 3], members)
+       and not D.stock_divisions([1, 2, 3, 4], [*members, (("original", 999), [1, 2])]))
+    with patch.object(D, "domestic_catalog", return_value=([lower, top], [ORIGINAL], {67: "Chile"})), \
+            patch.object(D.B, "game_tops", return_value=[]):
+        _app, page, editor = controls(True)
+        ok("unknown original field and a new National Cup use the highest tier",
+           editor.original_start(ORIGINAL) == ((top.source,), False)
+           and editor.new_sources("Chile", "national", lower.source) == [top.source])
+        ok("a new League Cup starts with its host and linked eligible divisions",
+           editor.new_sources("Chile", "league", top.source) == [top.source, lower.source])
+        editor.project.recipe["leagues"].append({"name": "Primera B", "above": 67, "clubs": lower.clubs})
+        with patch.object(D.B, "cup_takes_both", return_value=True):
+            ok("an unambiguous full stock expansion retains the added division",
+               editor.original_start(replace(ORIGINAL, stock_sources=(top.source,))) == ((top.source, lower.source), True))
+        editor.project.recipe["leagues"][-1]["cup_field"] = 22
+        ok("partial Classic expansion does not become a standings filter",
+           editor.original_start(replace(ORIGINAL, stock_sources=(top.source,))) == ((top.source,), False))
+        page.close()
+
+
 def build_gate():
     advanced = {"advanced_domestic_cups": [{"kind": "league", "name": "Test", "code": "FL_ADV_TEST"}]}
     with patch.object(B.B, "FL27", False):
@@ -452,5 +486,6 @@ if __name__ == "__main__":
     run()
     transitions()
     worker_shutdown()
+    initialization()
     build_gate()
     print("Domestic workspace checks passed")
