@@ -61,7 +61,7 @@ def inspect_executable(path):
     return dict(sha256=sha256(data).hexdigest(), bytes=len(data), anchors=anchors)
 
 
-def prepare(output, base, edition):
+def prepare(output, base, edition, stage_identity_probe=False):
     classic_recipe, classic, classic_world = build_control(output, base, True)
     recipe, control, source_world = build_control(output, base, False)
     source_db = tables(source_world)
@@ -98,8 +98,7 @@ def prepare(output, base, edition):
     rounds = cup["knockout"]["rounds"]
     if [len(row["ties"]) for row in rounds] != [4, 2, 1] or any(row["byes"] for row in rounds):
         raise ValueError("Expected a seven-fixture single-elimination bracket")
-    # Publish only evidence of staged tables. Nothing here can activate Advanced.
-    return {
+    evidence = {
         "runtime": "not tested", "edition_label": edition, "league": {"cid": lineage[0], "reg": lineage[1]},
         "classic": {"recipe": classic_recipe, "world": str(classic_world.relative_to(output)),
                     "cid": classic_cup["cid"], "reg": classic_cup["reg"], "entrants": classic_entrants,
@@ -108,6 +107,18 @@ def prepare(output, base, edition):
                      "words": words, "bracket": cup["knockout"], "calendar": "unbound",
                      "staged_table_sha256": {name: sha256(table).hexdigest() for name, table in zip(TABLES, stage)}},
     }
+    if stage_identity_probe:
+        # Detached overlay for proving what the native engine loads. It has
+        # neither a Classic cup nor a live ownership declaration or runner.
+        world_text = (source_world / "fl26world.txt").read_text(encoding="utf-8")
+        if re.search(rf"(?m)^\s*(?:domestic_owner\b|(?:dates|ccup)\s+{reg}\b)", world_text):
+            raise ValueError("The identity probe contains a live cup registration directive")
+        M.write_tables(str(source_world), *stage)
+        restored = tuple(M.load(source_db, name) for name in TABLES)
+        if restored != tuple(map(bytes, stage)):
+            raise ValueError("The detached identity probe did not round-trip")
+        evidence["advanced"]["identity_probe"] = str(source_world.relative_to(output))
+    return evidence
 
 
 def main():
@@ -116,6 +127,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="New directory inside the worktree's out folder")
     parser.add_argument("--exe", type=Path, help="Optional read-only FL27 executable signature check")
     parser.add_argument("--edition", type=int, default=2026, help="Fixture label, independent of any live career")
+    parser.add_argument("--stage-identity-probe", action="store_true",
+                        help="Write the empty Advanced master into a detached overlay for read-only inspection")
     args = parser.parse_args()
     output = args.output.resolve()
     scratch = ROOT / "out"
@@ -127,7 +140,7 @@ def main():
     if output == base or base in output.parents:
         parser.error("output must be separate from read-only tables")
     output.mkdir(parents=True, exist_ok=False)
-    evidence = prepare(output, base, args.edition)
+    evidence = prepare(output, base, args.edition, args.stage_identity_probe)
     if args.exe:
         evidence["executable"] = inspect_executable(args.exe.resolve(strict=True))
     with (output / "evidence.json").open("w", encoding="utf-8") as stream:

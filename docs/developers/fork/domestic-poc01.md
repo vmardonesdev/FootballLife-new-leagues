@@ -1,6 +1,6 @@
 # Domestic Cups native viability · PoC 0–1
 
-**Status.** The isolated FL27 Classic lab launched and loaded the DomesticPoC overlay. Native readback verified the matched Classic cup's registration and opening schedule in the new August 1, 2026 Master League. Match outcomes and recovery remain unverified. Advanced remains blocked.
+**Status.** The isolated FL27 Classic lab launched and loaded the DomesticPoC overlay. Native readback verified the matched Classic cup's registration and opening schedule in the new August 1, 2026 Master League. Quarter-final results and winner advancement passed on September 26. Final completion and post-round recovery remain unverified. Advanced runner execution remains blocked.
 
 ## Evidence audit
 
@@ -41,8 +41,8 @@ Use a fresh output directory. `evidence.json` includes the recipes, matched fiel
 | New Master League | PASS — operator created the lab career as PoC Eight 01 and reported August 1, 2026 | NOT TESTED |
 | Native registration, identity, entrants and opening fixtures | PASS — master CID 131/regulation 255, eight unique clubs, four quarter-finals and three later single-leg records | BLOCKED — loader explicitly rejects the declared owner and there is no live runner binding |
 | Calendar registration | PASS — all seven IDs occurred once on their recorded dates | NOT TESTED |
-| AI simulation and played result | NOT TESTED | NOT TESTED |
-| Winner-dependent advancement | NOT TESTED | NOT TESTED |
+| AI simulation and result registration | PASS — all four quarter-finals simulated, including PoC Eight 01's 4–2 result | NOT TESTED |
+| Winner-dependent advancement | PASS — quarter-final winners populated both semi-finals | NOT TESTED |
 | Seven actual matches and edition champion | NOT TESTED | NOT TESTED |
 | Save/reload before a round and after a completed round | NOT TESTED | NOT TESTED |
 | Next-season generation and no stale state | NOT TESTED | NOT TESTED |
@@ -73,6 +73,16 @@ The readback reuses the Central American Cup's exact-process guard and native sc
 The operator saw all eight clubs and four quarter-final pairings in Competition Info. Loaded regulation 255 had CID 131, format 3 and exactly the same eight clubs. Native readback linked four quarter-final slots to match IDs 71020–71023 on September 25, 2026. The two semi-final records (71024–71025, March 28, 2027) and final (71026, May 16, 2027) had the game's unset participant sentinel and valid feeder keys. All seven were single-leg records and each appeared exactly once in the correct calendar bucket. No result was present. The same snapshot contained 56 PoC Eight league fixture records. Copa Chile had no fixture records in this career snapshot, so it is outside this live comparison.
 
 The lab retains `classic-2026-08-01-open.json` and `classic-2026-08-01-registration.json`. The next checkpoint is immediately after the September 25 quarter-finals. Keep the August 1 save separate so both states can be compared during recovery.
+
+### Classic checkpoint on September 26, 2026
+
+All four quarter-finals were marked played. Native readback confirmed PoC Eight 01 beat PoC Eight 04 4–2. The four winners populated the two semi-finals as 01–06 and 02–03. All seven match IDs, dates and calendar buckets matched the reloaded opening checkpoint. The final remained pending. This clears the proportionate Classic control gate. The Mode B log confirms a September 22 stop and does not establish that the module itself skipped the September 25 fixtures. The Swiss log reports skipped callback days, so a live Advanced writer must tolerate gaps and should be tested with Fast Forward unarmed first. Evidence is in `out/domestic-poc-lab/classic-mode-b-2026-09-26.json`.
+
+### Advanced identity probe
+
+Use `domestic_poc_preflight.py --stage-identity-probe` to produce a detached overlay with the empty CID 131/regulation 255 master and no Classic registration for that slot. The three staged tables round-trip and unrelated rows remain byte-identical. The existing Advanced Build guard is unchanged. This overlay carries no runtime ownership declaration and must only be mounted in the isolated lab with a new profile. It is a read-only identity experiment, so neither an empty loaded row nor a successful first boot proves active registration.
+
+Once the Classic processes are closed, preserve their overlay and SteamID 20279901. Verify unused profile 20279902 before mounting the staged data as `DomesticPoCAdvancedIdentity`. Use `domestic_poc_readback.py --advanced-identity --pid <lab-PID> --label advanced-empty-master` to check raw identity, format, active/start fields, roster and absence of stock matches. The probe rejects the Classic profile. The next writer still needs a scoped start and registration sequence, a date-vector contract, and the existing runner bound to the verified native callback.
 
 ### Next experiment
 
