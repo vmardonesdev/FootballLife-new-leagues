@@ -84,7 +84,19 @@ Use `domestic_poc_preflight.py --stage-identity-probe` to produce a detached ove
 
 The launcher now supports `-Mode SelectIdentity` and `-Mode SelectClassic` while both processes are closed. An offline switch to Identity, back to Classic, and then back to Identity passed verification each time. Classic SteamID 20279901 and its overlay were preserved. The native resolver verified the independent route for 20279902. Use `-Identity` for SeedProfile, VerifyRouting and Launch after selecting the identity overlay. Identity mode omits Fast Forward.
 
-In the first identity run, Sider loaded only `DomesticPoCAdvancedIdentity`. The direct native startup snapshot from PID 9588 found CID 131, regulation 255, knockout format 3, start sentinel 65535, inactive state, zero participants, zero round records and zero matches. The snapshot is `out/domestic-poc-lab/advanced-empty-master-startup.json`. This establishes table loading before career creation. Verify the same expected identity and absence of stock-created fixtures after creating a fresh 2026 Master League. Use `domestic_poc_readback.py --advanced-identity --pid <lab-PID> --label advanced-empty-master`. The probe rejects the Classic profile. The next writer still needs a scoped start and registration sequence, a date-vector contract, and the existing runner bound to the verified native callback.
+In the first identity run, Sider loaded only `DomesticPoCAdvancedIdentity`. The direct native startup snapshot from PID 9588 found CID 131, regulation 255, knockout format 3, start sentinel 65535, inactive state, zero participants, zero round records and zero matches. The snapshot is `out/domestic-poc-lab/advanced-empty-master-startup.json`. This establishes table loading before career creation. A second native snapshot at the hub in the fresh 2026 Master League found the same inactive CID 131/regulation 255, no participants, no round records and no matches. See `advanced-empty-master-career.json` in the lab. Use `domestic_poc_readback.py --advanced-identity --pid <lab-PID> --label advanced-empty-master`. The probe rejects the Classic profile. The next writer still needs a scoped start and registration sequence, a date-vector contract, and the existing runner bound to the verified native callback.
+
+### One-shot native registration probe
+
+The lab-only DLL compiles with `DOMESTIC_POC_REGISTER` and calls its probe from the installed Swiss day hook. It requires the lab executable suffix, exact SteamID 20279902 in local sys.ini, verified native save route, lab marker, the exact eight-club league roster, the inactive master, zero fixtures, and no conflicting cup owner. It attempts one scoped `start_stage` and calls `REGALL_RVA` only if the master still has zero participants and zero fixtures. A failed or partial attempt stops for inspection. The production ownership guards are unchanged. No stock fixture suppression, fixture creation, date-vector mutation, runner progression or second attempt is enabled.
+
+```powershell
+zig cc -shared -target x86_64-windows-gnu -O2 -DDOMESTIC_POC_REGISTER -fno-sanitize=undefined -o out/native-poc01-tests/fl26swiss-poc-register.dll tools/native/fl26swiss.c -lkernel32
+.\tools\domestic_poc_register.ps1 -Mode Enable
+.\tools\domestic_poc_lab.ps1 -Mode Launch -Identity
+```
+
+Save the empty Advanced career in its own checkpoint and close both lab processes before enabling the probe. Reload that checkpoint. Inspect the `DOMESTIC_POC_REGISTER` log and native master at the next hub. If the day hook has not yet run, advance one normal day. Stop before saving any result from the probe. `-Mode Disable` restores the lab's original loader configuration after both processes close.
 
 ### Next experiment
 

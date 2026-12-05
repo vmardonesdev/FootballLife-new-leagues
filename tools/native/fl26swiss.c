@@ -20206,6 +20206,10 @@ static void honours_fix(void)
 }
 
 
+#ifdef DOMESTIC_POC_REGISTER
+static void domestic_poc_register(void);
+#endif
+
 char daychk_handler(void* ctx)
 {
   table_pool_old_slots("day");        /* B211: before the game's day, which may draw a cup's groups */
@@ -20254,6 +20258,9 @@ char daychk_handler(void* ctx)
   ca_capture_domestic(0);
   cq_keep_champion();
   lpre_fill_days("day hook",ctx);
+#ifdef DOMESTIC_POC_REGISTER
+  domestic_poc_register();
+#endif
   ccup_fill_days();
   ic_keep();                                       /* the Intercontinental of a save without its matches */
   if (jfrom >= 0) ccup_jump_check(jfrom, jto);     /* after today's fills: a fill day caught today is no loss */
@@ -22172,6 +22179,10 @@ __declspec(dllexport) int fl26_swiss_domestic_door(uint16_t reg, domestic_record
      no registration consumer or season-persistent permission in this slice. */
   return confirmed ? DOMESTIC_HANDOFF_READY : DOMESTIC_DOOR_REFUSE;
 }
+
+#ifdef DOMESTIC_POC_REGISTER
+#include "fl26domestic_poc_register.h"
+#endif
 
 __declspec(dllexport) int fl26_swiss_domestic_owners(const uint16_t* v, int words)
 {
