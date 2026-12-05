@@ -1,8 +1,8 @@
 """Controls and planner presentation for the Domestic workspace."""
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialogButtonBox, QFormLayout, QGridLayout,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialogButtonBox, QFormLayout, QGridLayout,
                                QFrame, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -13,6 +13,12 @@ from ..pickers import country_text, search_text
 from .. import theme
 from ..ui import card, hint
 from .builder import Dialog, PictureField
+from domestic_groups import MAX_GROUP_ENTRANTS
+from domestic_knockout import MAX_CLUBS
+
+
+def format_capacity(mode):
+    return MAX_GROUP_ENTRANTS if mode == "groups" else MAX_CLUBS
 
 
 FORMATS = (("flexible", "Flexible Knockout", "All selected clubs enter together. The bracket allocates any byes."),
@@ -52,6 +58,7 @@ class FormatSketch(QWidget):
             p.drawLine(16, 8, 28, 8)
             p.drawLine(16, 27, 28, 27)
             if self.mode == "staggered":
+                p.drawEllipse(17, 16, 4, 4)
                 p.drawLine(22, 18, 28, 18)
         p.drawLine(28, 8, 28, 27)
         p.drawLine(28, 18, 45, 18)
@@ -79,6 +86,7 @@ class FormatPicker(QWidget):
             label = hint(_(description))
             label.setWordWrap(True)
             copy.addWidget(label)
+            copy.addWidget(hint(_("Offline ceiling · %d clubs") % format_capacity(key)))
             line.addLayout(copy, 1)
             layout.addWidget(panel)
             button.toggled.connect(lambda selected, card=panel: self.highlight(card, selected))
@@ -151,8 +159,11 @@ class AddCupDialog(Dialog):
         self.eligibility = hint("")
         self.eligibility.setWordWrap(True)
         self.form.addRow(self.eligibility)
-        self.legacy = QCheckBox(_("Use legacy format"))
-        self.form.addRow(self.legacy)
+        self.format_mode = QComboBox()
+        self.form.addRow(_("Format mode"), self.format_mode)
+        self.format_help = hint("")
+        self.format_help.setWordWrap(True)
+        self.form.addRow(self.format_help)
         self.host = QComboBox()
         self.form.addRow(_("Division"), self.host)
         self.name = QLineEdit()
@@ -166,8 +177,8 @@ class AddCupDialog(Dialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.country.currentIndexChanged.connect(self.fill_types)
-        self.kind.currentIndexChanged.connect(self.fill_hosts)
-        self.legacy.toggled.connect(self.fill_hosts)
+        self.kind.currentIndexChanged.connect(self.fill_modes)
+        self.format_mode.currentIndexChanged.connect(self.fill_hosts)
         self.host.currentIndexChanged.connect(self.refresh_name)
         self.name.textChanged.connect(self.refresh_name)
         self.fill_types()
@@ -181,7 +192,7 @@ class AddCupDialog(Dialog):
         notes = []
         for kind, title, description in (("national", "National Cup", "Primary domestic cup."),
                                          ("league", "League Cup", "An additional cup for domestic divisions."),
-                                         ("super", "Super Cup", "The legacy champion versus cup winner match.")):
+                                         ("super", "Super Cup", "The classic champion versus cup winner match.")):
             self.kind.addItem(_(title), kind)
             item = self.kind.model().item(self.kind.count() - 1)
             available = any(f"{family}:{kind}" in self.options for family in ("legacy", "advanced"))
@@ -193,15 +204,26 @@ class AddCupDialog(Dialog):
         self.kind.blockSignals(False)
         self.eligibility.setText("\n".join(notes))
         self.eligibility.setVisible(bool(notes))
-        self.legacy.setChecked(False)
+        self.fill_modes()
+
+    def fill_modes(self, *_args):
+        kind = self.kind.currentData()
+        with QSignalBlocker(self.format_mode):
+            self.format_mode.clear()
+            for family, title in (("advanced", "Advanced format"), ("legacy", "Classic format")):
+                if f"{family}:{kind}" in self.options:
+                    self.format_mode.addItem(_(title), f"{family}:{kind}")
+        self.form.setRowVisible(self.format_mode, self.format_mode.count() > 1)
         self.fill_hosts()
 
     def fill_hosts(self, *_args):
         kind = self.kind.currentData()
         self.description.setText(self.kind.model().item(self.kind.currentIndex()).toolTip() if kind else "")
-        modern, classic = f"advanced:{kind}", f"legacy:{kind}"
-        self.legacy.setVisible(modern in self.options and classic in self.options)
-        self.route = classic if modern not in self.options or (classic in self.options and self.legacy.isChecked()) else modern
+        self.route = self.format_mode.currentData() or ""
+        self.format_help.setText(
+            _("Advanced format · Football Life 2027 planning only. Configure divisions, rounds, groups, rules and dates. Build is disabled.")
+            if self.route.startswith("advanced:") else
+            _("Classic format · Uses the existing Mod Studio cup rules and can be built.") if self.route else "")
         self.host.clear()
         for key, label in sorted(self.options.get(self.route, ()), key=lambda item: search_text(item[1])):
             self.host.addItem(label, key)
@@ -236,7 +258,7 @@ class CupFlow(QWidget):
         self.signature = signature
         while self.rows.count():
             self.rows.takeAt(0).widget().deleteLater()
-        for i, (title, body) in enumerate(stages):
+        for i, (title, body, *notes) in enumerate(stages):
             if i:
                 connector = QFrame()
                 connector.setFixedSize(1, 8)
@@ -261,7 +283,17 @@ class CupFlow(QWidget):
             detail.setWordWrap(True)
             detail.setAlignment(Qt.AlignCenter)
             layout.addWidget(detail)
-            self.rows.addWidget(panel, 0, Qt.AlignHCenter)
+            for note in notes:
+                line = QLabel(note, alignment=Qt.AlignCenter, wordWrap=True, objectName="section_o")
+                line.setTextFormat(Qt.PlainText)
+                layout.addWidget(line)
+            wrap = QWidget()
+            holder = QHBoxLayout(wrap)
+            holder.setContentsMargins(0, 0, 0, 0)
+            holder.addStretch(1)
+            holder.addWidget(panel, 5)
+            holder.addStretch(1)
+            self.rows.addWidget(wrap)
 
 
 class CupMetrics(QWidget):

@@ -92,6 +92,9 @@ def run():
         editor.flag_cache = type("Flags", (), {"icons": {("Fiji", 0): QIcon(icon)}})()
         editor.update_flags()
         ok("country rows use cached flag previews", not editor.items[FIJI.key].parent().icon(0).isNull())
+        editor.tree.setCurrentItem(editor.items[FIJI.key])
+        ok("persistent header uses the same cached flag", editor.heading_flag.isVisible()
+           and not editor.heading_flag.pixmap().isNull())
         editor.flag_cache = None
         ok("disabled potential cups stay out of the tree",
            any(not c.enabled for c in editor._legacy) and
@@ -131,15 +134,15 @@ def run():
            page.remove_cup not in page.more_button.menu().actions()
            and editor.requests[ORIGINAL.code]["original"] == {"cid": 56, "reg": 68})
         ok("approved internal tabs present", [editor.tabs.tabText(i) for i in range(editor.tabs.count())] ==
-           ["General", "Format", "Participants", "Structure", "Rules", "Draw", "Calendar"])
+           ["Setup", "Participants", "Rounds && Rules", "Calendar"])
         ok("ordinary draft editing has not called the planner synchronously", not queued and not editor._plans)
-        editor.tabs.setCurrentIndex(3)
+        editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
         complete(editor, queued)
         ok("summary reflects real planner field, rounds and matches", metric(editor, 0) == "16"
            and metric(editor, 2) == "4" and metric(editor, 1) == "15"
            and [stage[0] for stage in editor.flow.signature[-2:]] == ["Final", "Champion"])
         ok("navigating Structure leaves calendar editors unmounted", not editor.date_rows.rowCount())
-        editor.tabs.setCurrentIndex(6)
+        editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
         mounted = editor.tabs
         editor.tree.setCurrentItem(editor.items[SUPER.key])
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
@@ -151,6 +154,8 @@ def run():
         ok("automatic calendar dates use planner suggestions and preserve null native days",
            editor.round_controls[0][-2].day() is None
            and editor.round_controls[0][-2].edit.specialValueText() != "Automatic")
+        ok("single-leg returns have no date editor and show Not applicable",
+           editor.round_controls[0][5] is None and editor.date_rows.cellWidget(0, 2).currentWidget().text() == "Not applicable")
         editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("regional"))
         complete(editor, queued)
         ok("regional setup requires club-region evidence", "Load a club-region map" in editor.summary.text())
@@ -169,10 +174,10 @@ def run():
            len(editor.requests[ORIGINAL.code]["draw"]["regions"]) == 16 and metric(editor, 1) == "15")
 
         editor.mode.choices["groups"].setChecked(True)
-        editor.tabs.setCurrentIndex(3)
+        editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
         complete(editor, queued)
         ok("groups expose configuration, omit staggered entry and reuse planned counts",
-           metric(editor, 1) == "31" and not editor.entry_rows.isVisible()
+           metric(editor, 1) == "31" and not editor.entry_controls
            and editor.flow.signature[0][0] == "Group stage")
         editor.group_boxes["size"].setValue(5)
         complete(editor, queued)
@@ -185,18 +190,18 @@ def run():
         editor.group_boxes["size"].setValue(4)
         editor.check_plan()
         old_work, old_done = queued.pop(0)
-        editor.group_boxes["legs"].setValue(2)
+        editor.group_boxes["legs"].setCurrentIndex(1)
         old_done(old_work(None))
         ok("late worker results are discarded after an edit", not editor._plans)
         complete(editor, queued)
         ok("double round robin refreshes planned match and date totals", metric(editor, 1) == "55")
-        editor.tabs.setCurrentIndex(6)
+        editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
         editor.group_date_rows.cellWidget(0, 1).edit.setDate(D.CupDate.year.addDays(30))
         complete(editor, queued)
         ok("manual group dates use the same calendar plan and overview", "Manual dates" in editor.summary.text()
            and editor.requests[ORIGINAL.code]["group_dates"] == [30, None, None, None, None, None])
         if target := os.environ.get("DOMESTIC_SNAPSHOT"):
-            editor.tabs.setCurrentIndex(3)
+            editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
             qa.processEvents()
             assert page.grab().save(target)
 
@@ -215,17 +220,20 @@ def run():
         lower[1].setChecked(True)
         lower[2].setValue(6)
         editor.mode.choices["staggered"].setChecked(True)
-        editor.entry_rows.cellWidget(1, 1).setValue(2)
-        editor.tabs.setCurrentIndex(3)
+        editor.entry_controls[LOWER.source].setValue(2)
+        editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
         complete(editor, queued)
         ok("division Top N and entry rounds resolve through the planner", metric(editor, 0) == "22"
            and editor.requests[added]["divisions"][1] == {"added": "Primera B", "top": 6, "entry_round": 2}
-           and "6 enter: Primera B" in editor.flow.signature[1][1])
+           and "6 enter: Primera B" in editor.flow.signature[1][2:])
+        ok("participant capacity is visible and tracks selected divisions",
+           "22 / 128 participants" in editor.participant_total.text() and "2 divisions" in editor.participant_total.text())
         editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("shuffle"))
         editor.seed.setValue(42)
-        editor.tabs.setCurrentIndex(6)
+        editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
         legs, venue, _extra, _pens, first, second = editor.round_controls[0]
         legs.setValue(2)
+        second = editor.round_controls[0][5]
         venue.setCurrentIndex(venue.findData("neutral"))
         first.edit.setDate(D.CupDate.year.addDays(8))
         second.edit.setDate(D.CupDate.year.addDays(10))

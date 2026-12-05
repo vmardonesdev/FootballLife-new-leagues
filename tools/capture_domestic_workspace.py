@@ -11,9 +11,11 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtGui import QPainter
+from PySide6.QtTest import QTest
 
 import leaguebuilder as B
 from modstudio.pages import domestic as D
+from modstudio.pages import builder
 from test_cups_page import qa
 
 
@@ -29,7 +31,7 @@ def settle(editor):
 
 
 def capture(window, output, dialog=None):
-    qa.processEvents()
+    QTest.qWait(200)
     image = window.grab()
     if dialog:
         overlay = dialog.grab()
@@ -44,15 +46,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tables", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--imported-artwork", type=Path, help="A read-only club competition emblem to exercise retained world artwork")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="domestic-ui-snapshot-") as folder:
         settings = Path(folder, "settings.json")
         settings.write_text(json.dumps({"check_updates": False, "lang": "en", "page": "Settings"}), encoding="utf-8")
-        with patch.dict(os.environ, {"APPDATA": folder, "FL26_DIR": ""}):
+        missing = "source/imported/cup-emblem.png"
+        retained = {missing: [args.imported_artwork.name]} if args.imported_artwork else {}
+        art_dir = str(args.imported_artwork.resolve().parent) if args.imported_artwork else folder
+        if args.imported_artwork and not args.imported_artwork.is_file():
+            raise OSError(f"Missing representative artwork {args.imported_artwork}")
+        with patch.dict(os.environ, {"APPDATA": folder, "FL26_DIR": ""}), \
+                patch.object(builder, "world_dir", return_value=art_dir), \
+                patch.object(builder, "world_copies", return_value=retained):
             from modstudio import app as A
             with patch.object(A, "APPDIR", folder), patch.object(A, "SETTINGS", str(settings)), \
-                    patch.object(A, "guess_folders", return_value=[]), patch.object(D, "is_27", return_value=True):
+                    patch.object(A, "guess_folders", return_value=[]), patch.object(A.Main, "update_running"), \
+                    patch.object(D, "is_27", return_value=True):
                 window = A.Main()
                 B.FL27 = True
                 B.CLUBS_MIN = B.CLUBS_MIN_FL27
@@ -64,8 +75,10 @@ def main():
                 project.confeds = B.country_confederations(args.tables)
                 source = {"original": 67}
                 project.recipe = dict(world="Domestic UI fixture", leagues=[
-                    dict(name="Primera B", country="Chile", above="67", clubs=12, legs=2),
-                    dict(name="Fiji Premier League", country="Fiji", clubs=8, legs=2, cup=True),
+                    dict(name="Primera B", country="Chile", above="67", clubs=12, legs=2,
+                         **({"logo": missing} if retained else {})),
+                    dict(name="Fiji Premier League", country="Fiji", clubs=8, legs=2, cup=True,
+                         **({"cup_logo": missing} if retained else {})),
                     dict(name="New Zealand National League", country="New Zealand", clubs=8, legs=2, cup=True),
                 ], advanced_domestic_cups=[dict(kind="national", code="CHILE_D1_CUP", original={"cid": 56, "reg": 68},
                                                  format="knockout", divisions=[source])])
@@ -75,6 +88,7 @@ def main():
                 window.open_page("Cups")
                 page = window.page("Cups")
                 editor = page.domestic_section["editor"]
+                assert ("original", 70) not in editor.items, "Stock English promotion playoff must be excluded"
                 editor.tree.setCurrentItem(editor.items[("original", 56)])
                 editor.tree.scrollToItem(editor.items[("original", 56)])
                 settle(editor)
@@ -82,14 +96,20 @@ def main():
                 for index in range(editor.tabs.count()):
                     editor.tabs.setCurrentIndex(index)
                     assert editor.overview.isVisible() and editor.search.isVisible()
-                    title = editor.tabs.tabText(index).lower()
+                    title = editor.tabs.tabText(index).lower().replace("&&", "and").replace(" ", "-")
+                    if title == "participants" and retained:
+                        assert any(not label.pixmap().isNull() for label in editor.division_logos)
                     capture(window, args.output / f"{index + 1:02}-{title}.png")
                 window.resize(1600, 1000)
-                editor.tabs.setCurrentIndex(3)
+                editor.tabs.setCurrentIndex(0)
+                scroll = editor.tabs.currentWidget().verticalScrollBar()
+                scroll.setValue(scroll.maximum())
+                capture(window, args.output / "setup-format-and-draw.png")
+                editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
                 capture(window, args.output / "diagram-flexible.png")
                 window.resize(1920, 1080)
                 for mode in ("staggered", "groups"):
-                    editor.tabs.setCurrentIndex(1)
+                    editor.tabs.setCurrentIndex(0)
                     editor.mode.choices[mode].setChecked(True)
                     if mode == "staggered":
                         editor.set_field("divisions", [dict(source, entry_round=1),
@@ -98,17 +118,20 @@ def main():
                     else:
                         editor.set_field("divisions", [source])
                         editor.select(editor.tree.currentItem(), force=True)
-                    editor.tabs.setCurrentIndex(3)
+                    editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
                     settle(editor)
                     assert "Verified offline" in editor.summary.text(), editor.summary.text()
                     capture(window, args.output / f"diagram-{mode}.png")
+                    if mode == "staggered":
+                        editor.tabs.setCurrentIndex(1)
+                        capture(window, args.output / "participants-staggered.png")
                 window.resize(1280, 800)
-                editor.tabs.setCurrentIndex(6)
+                editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
                 qa.processEvents()
                 assert editor.overview.isVisible() and all(editor.splitter.sizes())
                 capture(window, args.output / "desktop-1280-calendar.png")
                 window.resize(1440, 900)
-                editor.tabs.setCurrentIndex(3)
+                editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
                 editor.group_boxes["size"].setValue(5)
                 settle(editor)
                 assert "16 clubs selected, 20 places configured" in editor.summary.text(), editor.summary.text()
@@ -118,6 +141,16 @@ def main():
                 dialog = D.AddCupDialog(editor, editor.creation_catalog())
                 show_dialog(window, dialog, args.output)
                 page.discard_section(page.domestic_section)
+                editor = page.domestic_section["editor"]
+                classic = editor.items[("ours", "Fiji Premier League", 0)]
+                editor.tree.setCurrentItem(classic)
+                editor.tree.scrollToItem(classic)
+                assert not editor.metrics.isVisible() and not editor.diagram_title.isVisible()
+                if retained:
+                    assert not classic.icon(0).isNull() and not editor.original_logo.view.pixmap().isNull()
+                capture(window, args.output / "classic-cup.png")
+                if retained:
+                    verify_artwork_transaction(page, project, folder)
                 window.close()
 
 
@@ -129,6 +162,31 @@ def show_dialog(window, dialog, output):
     capture(window, output / "add-cup.png", dialog)
     dialog.close()
     return 0
+
+
+def verify_artwork_transaction(page, project, folder):
+    key = ("ours", "Fiji Premier League", 0)
+
+    def selected(has_logo):
+        QTest.qWait(20)
+        editor = page.domestic_section["editor"]
+        editor.tree.setCurrentItem(editor.items[key])
+        QTest.qWait(20)
+        assert editor.items[key].icon(0).isNull() != has_logo
+        assert editor.original_logo.view.pixmap().isNull() != has_logo
+        return editor
+
+    selected(True).original_logo.clear()
+    selected(False)
+    page.discard_section(page.current_section())
+    selected(True).original_logo.clear()
+    project.path = str(Path(folder, "disposable-recipe.json"))
+    page.apply_section(page.current_section())
+    selected(False)
+    assert project.undo()
+    selected(True)
+    assert project.redo()
+    selected(False)
 
 
 if __name__ == "__main__":

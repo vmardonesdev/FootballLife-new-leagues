@@ -155,14 +155,21 @@ def main():
             editor.tree.setCurrentItem(orig)
             wait(.02)
             navigation_step = "tabs"
-            for tab in range(7):
+            for tab in range(editor.tabs.count()):
                 editor.tabs.setCurrentIndex(tab)
                 wait(.02)
         phase = "repeat_tabs"
         for _ in range(3):
-            for tab in range(7):
+            for tab in range(editor.tabs.count()):
                 editor.tabs.setCurrentIndex(tab)
                 wait(.02)
+        phase = "participant_edits"
+        top = editor.division_controls[0][2]
+        for i in range(12):
+            top.setValue(12 + i % 2)
+            wait(.035)
+        top.setValue(0)
+        settle()
         phase = "burst"
         for seed in range(16):
             editor.set_field("draw", {"method": "shuffle", "seed": seed})
