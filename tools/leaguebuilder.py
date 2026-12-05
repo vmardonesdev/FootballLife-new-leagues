@@ -1701,10 +1701,7 @@ def game_leagues(base):
     regulations of type 4 that are not a split phase, with the clubs entered in them"""
     comp, regs, ents = (M.load(base, n) for n in
                         ("Competition.bin", "CompetitionRegulation.bin", "CompetitionEntry.bin"))
-    by_cid = {}
-    for i in range(len(ents) // M.ENT):
-        e = ents[i * M.ENT:(i + 1) * M.ENT]
-        by_cid.setdefault(M.ent_cid(e), []).append((e[M.E_ORDER], int.from_bytes(e[M.E_TEAM:M.E_TEAM + 4], "little")))
+    by_cid = competition_entry_teams(ents)
     out, seen = [], set()
     for i in range(len(regs) // M.REG):
         g = regs[i * M.REG:(i + 1) * M.REG]
@@ -1714,10 +1711,19 @@ def game_leagues(base):
         if cid in seen:
             continue
         seen.add(cid)
-        teams = [t for _, t in sorted(by_cid.get(cid, []))]
+        teams = by_cid.get(cid, [])
         if teams:                            # "League 0" has none: nothing to show or change
             out.append((u16(g, M.R_ID), cid, text(g[M.R_NAME:M.R_NAME + M.NAME_SLOT]), teams))
     return sorted(out, key=lambda x: x[2].lower())
+
+
+def competition_entry_teams(ents):
+    by_cid = {}
+    for i in range(0, len(ents) - M.ENT + 1, M.ENT):
+        cid = M.ent_cid(ents, i)
+        team = int.from_bytes(ents[i + M.E_TEAM:i + M.E_TEAM + 4], "little")
+        by_cid.setdefault(cid, []).append((ents[i + M.E_ORDER], team))
+    return {cid: [team for _, team in sorted(rows)] for cid, rows in by_cid.items()}
 
 
 def game_season_totals(regrow):
@@ -3287,7 +3293,7 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
         seen_codes.add(code.upper())
 
         if "original" in request:
-            if set(request) != {"kind", "code", "original"}:
+            if set(request) - {"divisions"} != {"kind", "code", "original"}:
                 raise BuildError("Advanced domestic cup %s must retain the original name and code" % code)
             target = request["original"]
             if (not isinstance(target, dict) or set(target) != {"cid", "reg"}
@@ -3310,13 +3316,57 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
             seen_regs.add(reg)
         else:
             name = request.get("name")
-            if (set(request) != {"kind", "code", "name"} or not isinstance(name, str) or not name.strip()
+            if (set(request) - {"divisions"} != {"kind", "code", "name"} or not isinstance(name, str) or not name.strip()
                     or not re.fullmatch(r"FL_ADV_[A-Z0-9_]{1,20}", code)):
                 raise BuildError("A new advanced domestic cup needs a name and an FL_ADV_ competition code")
             if code in stock_codes:
                 raise BuildError("Advanced domestic cup %s uses an existing competition code" % code)
             planned.append({"ownership": "advanced-generated", "kind": kind, "code": code, "name": name.strip()})
     return planned
+
+
+def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions):
+    specs = {r["code"]: r["divisions"] for r in recipe.get("advanced_domestic_cups", []) if "divisions" in r}
+    if not specs:
+        return
+    original = {rid: (rid, cid, regions.get(cid), len(teams)) for rid, cid, _name, teams in game_leagues(base)
+                if 0 < rid < 1024 and M.get_tier(regrow[rid]) > 0
+                and fl26world.fmt(regrow[rid]) not in fl26world.F_SEASON_HALVES}
+    added = {p["name"].casefold(): (p["rid"], p["cid"], p["region"], p["clubs"])
+             for p in out if not p.get("exhibition") and p.get("region")}
+    for cup in advanced_cups:
+        if cup["code"] not in specs:
+            continue
+        sources = specs[cup["code"]]
+        if not isinstance(sources, list) or not sources:
+            raise BuildError("%s: select at least one domestic division" % cup["code"])
+        region = regions.get(cup.get("cid"))
+        regs, cids, divisions = set(), set(), []
+        for src in sources:
+            if not isinstance(src, dict):
+                raise BuildError("%s: invalid domestic division" % cup["code"])
+            key = set(src) - {"top"}
+            row = None
+            if key == {"original"} and type(src["original"]) is int:
+                row = original.get(src["original"])
+            elif key == {"added"} and isinstance(src["added"], str):
+                row = added.get(src["added"].strip().casefold())
+            if not row or not row[2]:
+                raise BuildError("%s: invalid or unsupported domestic division %r" % (cup["code"], src))
+            reg, cid, source_region, clubs = row
+            if reg in regs or cid in cids:
+                raise BuildError("%s: duplicate domestic division" % cup["code"])
+            if region is not None and source_region != region:
+                raise BuildError("%s: selected divisions must share the cup's domestic region" % cup["code"])
+            region = source_region
+            top = src.get("top", clubs)
+            if type(top) is not int or not 1 <= top <= clubs:
+                raise BuildError("%s: Top N must be between 1 and %d" % (cup["code"], clubs))
+            regs.add(reg)
+            cids.add(cid)
+            divisions.append(dict(reg=reg, cid=cid, clubs=clubs, **({"top": top} if "top" in src else {})))
+        cup["divisions"] = divisions
+        cup["participant_count"] = sum(d.get("top", d["clubs"]) for d in divisions)
 
 
 def require_advanced_domestic_cup_runtime(requests):
@@ -4882,6 +4932,7 @@ def plan(recipe, base, prev=None, *, player_check=None):
                         for e in ccup_all_entries(c) if e[0] == "cup" and e[1] in regrow
                         and e[1] not in {p["rid"] for p in out}]
     home = [league_cup(p, out) for p in out if p.get("league_cup")]
+    plan_domestic_participants(advanced_cups, recipe, base, out, regrow, region_of_cid)
     gcups, gsupers = game_cups(recipe, regrow, region_of_cid, base, out)
     home += gcups
     home += [c for p in out if p.get("apertura") for c in playoff_cups(p)]
@@ -7625,7 +7676,8 @@ def describe(pl, base=None, game=None):
             sam_names[a["source"]] = "%s (association)" % a["name"]
         lines += samerica_lines(own, sam_names, pl.get("ccups") or [])
     for cup in pl.get("advanced_domestic_cups") or []:
-        lines.append("  %s (%s): advanced domestic cup, planning only" % (cup["name"], cup["code"]))
+        count = ", %d planned participants" % cup["participant_count"] if "participant_count" in cup else ""
+        lines.append("  %s (%s): advanced domestic cup%s, planning only" % (cup["name"], cup["code"], count))
     for cup in pl.get("home_cups") or []:
         what = {"league": "league cup", "playoff": "playoff, filled on day %d" % cup["opts"]["fill"],
                 "super": "super cup in late July",
@@ -10858,6 +10910,18 @@ def stage_advanced_domestic_cups(pl, db, *, legacy_regs):
     comp, regs, ents = (M.load(db, name) for name in
                         ("Competition.bin", "CompetitionRegulation.bin", "CompetitionEntry.bin"))
     cups = pl.get("advanced_domestic_cups") or []
+    if any(cup.get("divisions") for cup in cups):
+        from domestic_participants import validate_memberships
+        by_cid = competition_entry_teams(ents)
+        loaded = {u16(regs, i + M.R_ID): M.reg_cid(regs, i) for i in range(0, len(regs), M.REG)}
+        for cup in cups:
+            divisions = cup.get("divisions") or ()
+            if any(loaded.get(d["reg"]) != d["cid"] for d in divisions):
+                raise BuildError("%s: staged domestic division identity changed" % cup["code"])
+            try:
+                validate_memberships(divisions, {d["reg"]: by_cid.get(d["cid"]) for d in divisions})
+            except ValueError as exc:
+                raise BuildError("%s: %s" % (cup["code"], exc)) from exc
     new_cups = [cup for cup in cups if cup["ownership"] == "advanced-generated"]
     legacy_regs = set(legacy_regs)
     pins = pl.get("prev_cup_ids") or {}
