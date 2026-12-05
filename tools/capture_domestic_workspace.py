@@ -123,9 +123,14 @@ def main():
                 planned = editor._plans[editor._active.code]["automatic_round_dates"][0][0]
                 editor.round_controls[0][-2].edit.setDate(D.CupDate.year.addDays(planned % 365))
                 settle(editor)
-                assert "Mixed scheduling" in editor.calendar_mode.text()
+                assert editor.calendar_facts[0].text() == "Mixed"
                 capture(window, args.output / "calendar-mixed-legs.png")
+                return_day = editor._plans[editor._active.code]["automatic_round_dates"][0][1]
+                editor.round_controls[0][-1].edit.setDate(D.CupDate.year.addDays(return_day % 365))
                 editor.reset_rounds()
+                settle(editor)
+                assert not editor.date_rows.isColumnHidden(2)
+                capture(window, args.output / "calendar-saved-return-conflict.png")
                 editor.reset_dates()
                 settle(editor)
                 window.resize(1920, 1080)
@@ -187,12 +192,17 @@ def main():
 
 def show_dialog(window, dialog, output):
     assert dialog.country.currentData() == "Chile"
-    assert not dialog.kind.model().item(dialog.kind.findData("national")).isEnabled()
+    assert not dialog.type_options["national"].isEnabled()
     dialog.show()
     dialog.raise_()
     capture(window, output / "add-cup.png", dialog)
+    assert dialog.format_mode.count() == 2
+    dialog.format_mode.setCurrentIndex(dialog.format_mode.findData("legacy:league"))
+    capture(window, output / "add-cup-classic-route.png", dialog)
+    dialog.country.setCurrentText("Argentina")
+    assert not dialog.type_options["national"].isEnabled() and not dialog.type_options["super"].isEnabled()
+    capture(window, output / "add-cup-occupied-roles.png", dialog)
     dialog.close()
-    return 0
 
 
 def verify_fa_transitions(page, window, output, artwork):

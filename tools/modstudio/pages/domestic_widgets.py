@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialogButtonBox, QFormLayout, QGridLayout,
-                               QFrame, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QSpinBox, QToolButton,
+                               QFrame, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QSpinBox, QStyle, QToolButton,
                                QVBoxLayout, QWidget)
 
 from ..country_picker import CountryChoice, CountryPicker
@@ -89,8 +89,8 @@ def bound_popup(box):
     box.setStyleSheet("QComboBox { combobox-popup: 0; }")
 
 
-BEST_PLACED_HELP = ("Selects the best eligible clubs from completed previous-edition standings that still belong "
-                    "to this division. Use All Teams if prior standings are unavailable in the first edition.")
+BEST_PLACED_HELP = ("Selects the highest-placed teams from last season that remain in this division. "
+                    "If previous standings are unavailable, use All Teams instead.")
 
 
 class ClubSelection(QWidget):
@@ -137,20 +137,23 @@ class CupDate(QWidget):
     def __init__(self, day):
         super().__init__()
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
+        layout.setContentsMargins(4, 0, 4, 0)
+        layout.setSpacing(5)
         self.edit = MonthDayEdit(-1 if day is None else day, first=-1)
         self.edit.setSpecialValueText("—")
         self.edit.dateChanged.connect(self.date_changed)
         self.status = hint("")
         self.status.setFixedWidth(44)
         layout.addWidget(self.status)
-        layout.addWidget(self.edit, 1)
-        clear = QToolButton(text="×")
-        clear.setAccessibleName(_("Use automatic date"))
-        clear.setToolTip(_("Clear this manual override and use an automatic date"))
-        clear.clicked.connect(lambda: self.edit.setDate(self.auto))
-        layout.addWidget(clear)
+        self.edit.setMaximumWidth(100)
+        layout.addWidget(self.edit)
+        self.reset = QToolButton()
+        self.reset.setIcon(self.style().standardIcon(QStyle.SP_BrowserReload))
+        self.reset.setAccessibleName(_("Restore automatic date"))
+        self.reset.setToolTip(_("Clear this manual override and use an automatic date"))
+        self.reset.clicked.connect(lambda: self.edit.setDate(self.auto))
+        layout.addWidget(self.reset)
+        layout.addStretch()
         self.date_changed()
 
     def day(self):
@@ -158,7 +161,9 @@ class CupDate(QWidget):
         return None if date == self.auto else self.edit.day()
 
     def date_changed(self):
-        self.status.setText(_("Auto") if self.day() is None else _("Manual"))
+        automatic = self.day() is None
+        self.status.setText(_("Auto") if automatic else _("Manual"))
+        self.reset.setEnabled(not automatic)
         self.changed.emit()
 
     def suggest(self, day):
@@ -169,7 +174,28 @@ class CupDate(QWidget):
             self.edit.setToolTip(_("Estimated date · %s") % date
                                  if date else _("Automatic date"))
 
+def facts_grid(titles, columns=2):
+    panel = QWidget()
+    grid = QGridLayout(panel)
+    grid.setContentsMargins(0, 1, 0, 2)
+    grid.setHorizontalSpacing(12)
+    grid.setVerticalSpacing(5)
+    values = []
+    for index, title in enumerate(titles):
+        row, column = divmod(index, columns)
+        caption = hint(_(title))
+        value = QLabel("—", objectName="cardtitle")
+        grid.addWidget(caption, row * 2, column)
+        grid.addWidget(value, row * 2 + 1, column)
+        grid.setColumnStretch(column, 1)
+        values.append(value)
+    return panel, values
+
+
 class AddCupDialog(Dialog):
+    TYPES = (("national", "National Cup", "Primary domestic cup."),
+             ("league", "League Cup", "Additional cup for domestic divisions."),
+             ("super", "Super Cup", "Classic match between the league champion and cup winner."))
     def __init__(self, editor, catalog):
         super().__init__(editor, "Add Cup")
         self.editor = editor
@@ -184,26 +210,39 @@ class AddCupDialog(Dialog):
                                     for name in catalog],
                                    editor._active.country if editor._active else None)
         self.form.addRow(_("Country"), self.country)
-        self.kind = QComboBox()
-        self.form.addRow(_("Competition type"), self.kind)
-        self.description = hint("")
-        self.description.setWordWrap(True)
-        self.form.addRow(self.description)
-        self.eligibility = hint("")
-        self.eligibility.setWordWrap(True)
-        self.form.addRow(self.eligibility)
+        self.types = QButtonGroup(self)
+        self.type_options = {}
+        self.type_notes = {}
+        for kind, title, _description in self.TYPES:
+            panel = QFrame(objectName="card")
+            layout = QVBoxLayout(panel)
+            layout.setContentsMargins(10, 5, 10, 5)
+            layout.setSpacing(2)
+            button = QRadioButton(_(title))
+            note = hint("")
+            layout.addWidget(button)
+            layout.addWidget(note)
+            self.types.addButton(button)
+            self.type_options[kind], self.type_notes[kind] = button, note
+            self.form.addRow(panel)
         self.format_mode = QComboBox()
         self.form.addRow(_("Format mode"), self.format_mode)
         self.format_help = hint("")
         self.format_help.setWordWrap(True)
         self.form.addRow(self.format_help)
+        panel = QFrame(objectName="card")
+        self.details = QFormLayout(panel)
+        self.details.setContentsMargins(10, 6, 10, 7)
+        self.details.setVerticalSpacing(6)
+        self.details.addRow(QLabel(_("Competition details"), objectName="section"))
+        self.name = QLineEdit()
+        self.details.addRow(_("Name"), self.name)
+        self.logo = PictureField(None, 40, compact=True, project=editor.project)
+        self.details.addRow(_("Optional logo"), self.logo)
         self.host = QComboBox()
         bound_popup(self.host)
-        self.form.addRow(_("Division"), self.host)
-        self.name = QLineEdit()
-        self.form.addRow(_("Name"), self.name)
-        self.logo = PictureField(None, 40, compact=True, project=editor.project)
-        self.form.addRow(_("Logo"), self.logo)
+        self.details.addRow(_("Division"), self.host)
+        self.form.addRow(panel)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.buttons.button(QDialogButtonBox.Ok).setText(_("Add Cup"))
         self.buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
@@ -211,37 +250,35 @@ class AddCupDialog(Dialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.country.currentIndexChanged.connect(self.fill_types)
-        self.kind.currentIndexChanged.connect(self.fill_modes)
+        self.types.buttonClicked.connect(self.fill_modes)
         self.format_mode.currentIndexChanged.connect(self.fill_hosts)
         self.host.currentIndexChanged.connect(self.refresh_name)
         self.name.textChanged.connect(self.refresh_name)
         self.fill_types()
         self.fit()
-        self.setMinimumWidth(505)
+        self.setMinimumWidth(520)
 
     def fill_types(self, *_args):
         self.options = self.catalog.get(self.country.currentData(), {})
-        self.kind.blockSignals(True)
-        self.kind.clear()
-        notes = []
-        for kind, title, description in (("national", "National Cup", "Primary domestic cup."),
-                                         ("league", "League Cup", "An additional cup for domestic divisions."),
-                                         ("super", "Super Cup", "The classic champion versus cup winner match.")):
-            self.kind.addItem(_(title), kind)
-            item = self.kind.model().item(self.kind.count() - 1)
+        self.types.setExclusive(False)
+        for kind, _title, description in self.TYPES:
+            button = self.type_options[kind]
             available = any(f"{family}:{kind}" in self.options for family in ("legacy", "advanced"))
-            item.setEnabled(available)
-            item.setToolTip(_(description) if available else self.editor.creation_unavailable(self.country.currentData(), kind))
-            if not available:
-                notes.append(_(title) + " — " + item.toolTip())
-        self.kind.setCurrentIndex(next((i for i in range(self.kind.count()) if self.kind.model().item(i).isEnabled()), -1))
-        self.kind.blockSignals(False)
-        self.eligibility.setText("\n".join(notes))
-        self.eligibility.setVisible(bool(notes))
+            button.setChecked(False)
+            button.setEnabled(available)
+            self.type_notes[kind].setText(_(description) if available else
+                                          self.editor.creation_unavailable(self.country.currentData(), kind))
+        self.types.setExclusive(True)
+        first = next((button for button in self.type_options.values() if button.isEnabled()), None)
+        if first is not None:
+            first.setChecked(True)
         self.fill_modes()
 
+    def selected_kind(self):
+        return next((kind for kind, button in self.type_options.items() if button.isChecked()), None)
+
     def fill_modes(self, *_args):
-        kind = self.kind.currentData()
+        kind = self.selected_kind()
         with QSignalBlocker(self.format_mode):
             self.format_mode.clear()
             for family, title in (("advanced", "Advanced format"), ("legacy", "Classic format")):
@@ -251,13 +288,11 @@ class AddCupDialog(Dialog):
         self.fill_hosts()
 
     def fill_hosts(self, *_args):
-        kind = self.kind.currentData()
-        self.description.setText(self.kind.model().item(self.kind.currentIndex()).toolTip() if kind else "")
         self.route = self.format_mode.currentData() or ""
         self.format_help.setText(
-            _("Advanced format · Football Life 2027 planning only. Configure divisions, rounds, groups, rules and dates. Build is disabled.")
+            _("Advanced · Customize participants, rounds, groups, rules and scheduling. Football Life 2027 only. Planning only; Build is disabled.")
             if self.route.startswith("advanced:") else
-            _("Classic format · Uses the existing Mod Studio cup rules and can be built.") if self.route else "")
+            _("Classic · Uses the existing cup system and its supported restrictions.") if self.route else "")
         self.host.clear()
         hosts = self.options.get(self.route, ())
         if self.route.startswith("advanced:"):
@@ -267,7 +302,7 @@ class AddCupDialog(Dialog):
             hosts = sorted(hosts, key=lambda item: search_text(item[1]))
         for key, label in hosts:
             self.host.addItem(label, key)
-        self.form.setRowVisible(self.host, not self.route.startswith("advanced:national") and self.host.count() > 1)
+        self.details.setRowVisible(self.host, not self.route.startswith("advanced:national") and self.host.count() > 1)
         self.refresh_name()
 
     def refresh_name(self, *_args):

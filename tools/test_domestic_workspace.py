@@ -118,9 +118,10 @@ def run():
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         dialog = D.AddCupDialog(editor, editor.creation_catalog())
         ok("Chile offers League Cup creation and explains unavailable National and Super Cup roles",
-           dialog.kind.currentData() == "league"
-           and all(not dialog.kind.model().item(dialog.kind.findData(k)).isEnabled() for k in ("national", "super"))
-           and "Edit the original" in dialog.eligibility.text())
+           dialog.selected_kind() == "league"
+           and all(not dialog.type_options[k].isEnabled() for k in ("national", "super"))
+           and "Chile already has a National Cup" in dialog.type_notes["national"].text()
+           and "Chile already has a Super Cup" in dialog.type_notes["super"].text())
         dialog.close()
         editor.divisions = [*editor.divisions, D.Division(("added", "Fixture Top"), "Fixture Top", "Fiji", 7, clubs=16)]
         pending = editor.create_competition("Fiji", "national", "Fiji fixture")
@@ -185,9 +186,21 @@ def run():
         ok("groups expose configuration, omit staggered entry and reuse planned counts",
            metric(editor, 1) == "31" and not editor.entry_controls
            and editor.flow.signature[0][0] == "Group stage")
+        ok("valid group capacity is confirmed separately from the plan",
+           "All selected clubs fit" in editor.group_status.text() and not editor.knockout_section.isHidden())
+        editor.group_boxes["size"].setValue(3)
+        ok("a group capacity shortfall reports how many clubs still need places",
+           "4 clubs still need places" in editor.group_status.text() and editor.knockout_section.isHidden())
+        editor.group_boxes["qualifiers"].setValue(4)
+        ok("qualifiers above group size report the correction",
+           "qualifiers per group to no more" in editor.group_status.text())
+        editor.group_boxes["qualifiers"].setValue(2)
         editor.group_boxes["size"].setValue(5)
         complete(editor, queued)
         ok("infeasible group configuration exposes a planner diagnostic", "every selected club" in editor.summary.text())
+        ok("invalid groups show actionable capacity guidance and hide the empty knockout section",
+           "group places" in editor.group_status.text() and editor.knockout_section.isHidden()
+           and ORIGINAL.code not in editor.summary.text())
         ok("invalid diagram explains the selected field and configured group capacity",
            "16 clubs selected, 20 places configured" in editor.flow.signature[0][1])
         before = deepcopy(app.project.recipe)
@@ -212,7 +225,7 @@ def run():
             assert page.grab().save(target)
 
         def fill_dialog(dialog):
-            dialog.kind.setCurrentIndex(dialog.kind.findData("league"))
+            dialog.type_options["league"].click()
             dialog.name.setText("Fixture League Cup")
             assert dialog.buttons.button(QDialogButtonBox.Ok).isEnabled()
             return True
@@ -244,6 +257,7 @@ def run():
         legs.setCurrentIndex(legs.findData(2))
         second = editor.round_controls[0][5]
         venue.setCurrentIndex(venue.findData("neutral"))
+        ok("automatic dates disable individual reset actions", not first.reset.isEnabled() and not second.reset.isEnabled())
         first.edit.setDate(D.CupDate.year.addDays(8))
         second.edit.setDate(D.CupDate.year.addDays(10))
         complete(editor, queued)
@@ -285,7 +299,7 @@ def run():
            and not editor.opt_in.isEnabled() and "require FL27" in editor.summary.text())
         dialog = D.AddCupDialog(editor, editor.creation_catalog())
         ok("FL26 Add Cup offers legacy routes only and validates its default name",
-           dialog.route.startswith("legacy:") and dialog.kind.count() == 3
+           dialog.route.startswith("legacy:") and len(dialog.type_options) == 3
            and dialog.buttons.button(QDialogButtonBox.Ok).isEnabled())
         dialog.close()
         activate_cups(page, 1)
@@ -381,6 +395,7 @@ def transitions():
         first, second = editor.round_controls[0][-2:]
         first.edit.setDate(D.CupDate.year.addDays(8))
         second.edit.setDate(D.CupDate.year.addDays(11))
+        ok("manual dates enable individual reset actions", first.reset.isEnabled() and second.reset.isEnabled())
         schedule = deepcopy(editor.requests[ORIGINAL.code]["round_dates"])
         editor.reset_rounds()
         complete(editor, queued)
@@ -388,7 +403,8 @@ def transitions():
            editor.requests[ORIGINAL.code]["round_dates"] == schedule
            and "saved return date with single-leg rules" in editor.summary.text()
            and not editor.date_rows.isColumnHidden(2)
-           and "Saved date conflict" in editor.date_rows.cellWidget(0, 2).currentWidget().text())
+           and "Conflict" in editor.date_rows.cellWidget(0, 2).currentWidget().text()
+           and "Saved date conflict" in editor.date_rows.cellWidget(0, 2).currentWidget().toolTip())
         legs = editor.round_controls[0][0]
         legs.setCurrentIndex(legs.findData(2))
         rules = deepcopy(editor.requests[ORIGINAL.code]["round_rules"])
