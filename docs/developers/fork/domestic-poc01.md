@@ -1,6 +1,6 @@
 # Domestic Cups native viability · PoC 0–1
 
-**Status.** The isolated FL27 Classic lab launched and loaded the DomesticPoC overlay. Native readback attached to that exact process before Master League creation. Classic registration and fixture checks await the first in-game checkpoint. Advanced remains blocked.
+**Status.** The isolated FL27 Classic lab launched and loaded the DomesticPoC overlay. Native readback verified the matched Classic cup's registration and opening schedule in the new August 1, 2026 Master League. Match outcomes and recovery remain unverified. Advanced remains blocked.
 
 ## Evidence audit
 
@@ -38,9 +38,10 @@ Use a fresh output directory. `evidence.json` includes the recipes, matched fiel
 | Runtime checkpoint | Classic control | Advanced PoC-1 |
 | --- | --- | --- |
 | Isolated launch | PASS — FL27 window, exact lab process and overlay, native save resolver and day hook verified | NOT TESTED |
-| New Master League | NOT TESTED — operator interaction required | NOT TESTED |
-| Native registration, unique identity, entrants and opening fixtures | NOT TESTED — zero target fixtures before career creation | BLOCKED — loader explicitly rejects the declared owner and there is no live runner binding |
-| Calendar visibility, AI simulation and played result | NOT TESTED | NOT TESTED |
+| New Master League | PASS — operator created the lab career as PoC Eight 01 and reported August 1, 2026 | NOT TESTED |
+| Native registration, identity, entrants and opening fixtures | PASS — master CID 131/regulation 255, eight unique clubs, four quarter-finals and three later single-leg records | BLOCKED — loader explicitly rejects the declared owner and there is no live runner binding |
+| Calendar registration | PASS — all seven IDs occurred once on their recorded dates | NOT TESTED |
+| AI simulation and played result | NOT TESTED | NOT TESTED |
 | Winner-dependent advancement | NOT TESTED | NOT TESTED |
 | Seven actual matches and edition champion | NOT TESTED | NOT TESTED |
 | Save/reload before a round and after a completed round | NOT TESTED | NOT TESTED |
@@ -66,6 +67,12 @@ python tools/domestic_poc_readback.py --pid <reported-PID> --label classic-befor
 ```
 
 The readback reuses the Central American Cup's exact-process guard and native scanner. It records IDs, dates, participants, matches, results, score-derived winners, calendar membership and control fixture counts. The pre-career result and filtered startup trace are retained in the lab directory. For later cleanup, close the lab game and Sider. `-Mode ArchiveProfile` checks the ownership token and verifies hashes of the moved lab profile. It has not been run on the live lab. Leaving the lab stopped and its profile intact preserves evidence for resumption.
+
+### Classic checkpoint on August 1, 2026
+
+The operator saw all eight clubs and four quarter-final pairings in Competition Info. Loaded regulation 255 had CID 131, format 3 and exactly the same eight clubs. Native readback linked four quarter-final slots to match IDs 71020–71023 on September 25, 2026. The two semi-final records (71024–71025, March 28, 2027) and final (71026, May 16, 2027) had the game's unset participant sentinel and valid feeder keys. All seven were single-leg records and each appeared exactly once in the correct calendar bucket. No result was present. The same snapshot contained 56 PoC Eight league fixture records. Copa Chile had no fixture records in this career snapshot, so it is outside this live comparison.
+
+The lab retains `classic-2026-08-01-open.json` and `classic-2026-08-01-registration.json`. The next checkpoint is immediately after the September 25 quarter-finals. Keep the August 1 save separate so both states can be compared during recovery.
 
 ### Next experiment
 
