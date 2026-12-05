@@ -3291,9 +3291,12 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
         if code.upper() in seen_codes:
             raise BuildError("Advanced domestic cup %s is listed twice" % code)
         seen_codes.add(code.upper())
+        identity_fields = set(request) - {"divisions", "format"}
+        if "format" in request and (request["format"] != "knockout" or "divisions" not in request):
+            raise BuildError("%s: advanced cup format must be knockout with selected divisions" % code)
 
         if "original" in request:
-            if set(request) - {"divisions"} != {"kind", "code", "original"}:
+            if identity_fields != {"kind", "code", "original"}:
                 raise BuildError("Advanced domestic cup %s must retain the original name and code" % code)
             target = request["original"]
             if (not isinstance(target, dict) or set(target) != {"cid", "reg"}
@@ -3316,12 +3319,14 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
             seen_regs.add(reg)
         else:
             name = request.get("name")
-            if (set(request) - {"divisions"} != {"kind", "code", "name"} or not isinstance(name, str) or not name.strip()
+            if (identity_fields != {"kind", "code", "name"} or not isinstance(name, str) or not name.strip()
                     or not re.fullmatch(r"FL_ADV_[A-Z0-9_]{1,20}", code)):
                 raise BuildError("A new advanced domestic cup needs a name and an FL_ADV_ competition code")
             if code in stock_codes:
                 raise BuildError("Advanced domestic cup %s uses an existing competition code" % code)
             planned.append({"ownership": "advanced-generated", "kind": kind, "code": code, "name": name.strip()})
+        if "format" in request:
+            planned[-1]["format"] = request["format"]
     return planned
 
 
@@ -3367,6 +3372,12 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
             divisions.append(dict(reg=reg, cid=cid, clubs=clubs, **({"top": top} if "top" in src else {})))
         cup["divisions"] = divisions
         cup["participant_count"] = sum(d.get("top", d["clubs"]) for d in divisions)
+        if cup.get("format") == "knockout":
+            from domestic_knockout import plan_knockout
+            try:
+                cup["knockout"] = plan_knockout(cup["participant_count"])
+            except ValueError as exc:
+                raise BuildError("%s: %s" % (cup["code"], exc)) from exc
 
 
 def require_advanced_domestic_cup_runtime(requests):
@@ -7677,6 +7688,8 @@ def describe(pl, base=None, game=None):
         lines += samerica_lines(own, sam_names, pl.get("ccups") or [])
     for cup in pl.get("advanced_domestic_cups") or []:
         count = ", %d planned participants" % cup["participant_count"] if "participant_count" in cup else ""
+        if "knockout" in cup:
+            count += ", %d rounds and %d matches" % (len(cup["knockout"]["rounds"]), cup["knockout"]["matches"])
         lines.append("  %s (%s): advanced domestic cup%s, planning only" % (cup["name"], cup["code"], count))
     for cup in pl.get("home_cups") or []:
         what = {"league": "league cup", "playoff": "playoff, filled on day %d" % cup["opts"]["fill"],

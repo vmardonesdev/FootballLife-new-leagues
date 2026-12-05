@@ -1,6 +1,7 @@
 /* Standalone Windows harness. The install calls use a null executable base,
    so they must return before touching executable memory. */
 #include "fl26swiss.c"
+#undef NDEBUG
 #include <assert.h>
 
 static unsigned char loaded[0x314], other_record[0x314];

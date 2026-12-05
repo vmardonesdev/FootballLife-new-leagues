@@ -21928,10 +21928,20 @@ static void sider_site_scan(uint64_t exe_base)
 #define DOMESTIC_ID_LIMIT 1024
 #define DOMESTIC_STAGED_ONLY 93
 #include "fl26domestic.h"
+#include "fl26domestic_knockout.h"
 static uint16_t g_domestic_owners[DOMESTIC_ID_LIMIT][2];   /* by regulation: cid, suppress stock */
 static int g_domestic_count;
 static uint16_t g_domestic_door_reg;
 static const unsigned char* g_domestic_door_record;
+
+/* Allocate no engine records. A future runner must separately enforce the
+   fixture-door handoff, load the edition and journal results before starting. */
+static inline int domestic_knockout_init(domestic_knockout* state, const uint32_t* words, unsigned len)
+{
+  if (!words || len < 5 || words[2] >= DOMESTIC_ID_LIMIT
+      || !words[1] || g_domestic_owners[words[2]][0] != words[1]) return 0;
+  return dk_init(state, words, len);
+}
 
 static int domestic_empty_master(const unsigned char* row, uint16_t reg, uint16_t cid)
 {

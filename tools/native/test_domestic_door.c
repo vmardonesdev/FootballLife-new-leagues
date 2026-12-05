@@ -1,5 +1,6 @@
 /* Exercise the actual fixture-door wrapper with a scratch trampoline. */
 #include "fl26join.c"
+#undef NDEBUG
 #include <assert.h>
 
 static void* no_owner;
