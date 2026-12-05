@@ -39,8 +39,11 @@ static int domestic_poc_source(void)
   return 1;
 }
 
-#ifdef DOMESTIC_POC_DIRECT
+#if defined(DOMESTIC_POC_DIRECT) || defined(DOMESTIC_POC_KNOCKOUT)
 #include "fl26domestic_poc_direct.h"
+#ifdef DOMESTIC_POC_KNOCKOUT
+#include "fl26domestic_poc_knockout.h"
+#endif
 #else
 static void domestic_poc_register(void)
 {

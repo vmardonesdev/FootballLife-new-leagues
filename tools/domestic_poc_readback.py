@@ -13,7 +13,7 @@ from central_probe_audit import read_fixtures
 from domestic_poc_preflight import ROOT
 
 
-def advanced_identity_checkpoint(pid, lab, label, *, direct=False):
+def advanced_identity_checkpoint(pid, lab, label, *, direct=False, knockout=False):
     """Inspect the Advanced master without writing to the game process."""
     from leagues_probe import inspect_competition_info
 
@@ -34,8 +34,18 @@ def advanced_identity_checkpoint(pid, lab, label, *, direct=False):
         data = inspect_competition_info(mem, block, {reg})
         rounds = [row for row in data["rounds"] if row["regulation"] == reg]
         evidence["rounds"] = [row["kind"] for row in rounds]
-        if direct:
+        if direct or knockout:
             evidence["round_details"] = rounds
+        if knockout:
+            evidence["competition_info"] = dict(cid=data["competition"], regulation=data["regulation"])
+            code = mem.read(0x140AED7B0, 8)
+            user_code = mem.read(0x140AC8FE3, 7)
+            if not code.startswith(b"\x44\x0f\xb7\x89") or not user_code.startswith(b"\x48\x8d\x8e"):
+                raise ValueError("Unknown controller schedule layout")
+            schedule = block + unpack_from("<I", code, 4)[0] + 0xC
+            evidence["user_handle"] = mem.u32(block + unpack_from("<I", user_code, 3)[0])
+            evidence["schedule_owner"] = mem.u32(schedule + 4)
+            evidence["schedule_raw"] = mem.read(schedule + 8, 365 * 16).hex()
         if str(reg) in data["records"]:
             row = bytes.fromhex(data["records"][str(reg)])
             evidence["registration"] = {
@@ -43,13 +53,13 @@ def advanced_identity_checkpoint(pid, lab, label, *, direct=False):
                 "format": unpack_from("<I", row, 0x84)[0], "teams": (unpack_from("<I", row, 0x308)[0] >> 16) & 0x7f,
                 "active": bool(row[0x305] & 1), "start": unpack_from("<H", row, 0x2fc)[0],
             }
-            if direct:
+            if direct or knockout:
                 evidence["club_handles"] = [
                     unpack_from("<I", row, 0x170 + 4 * i)[0]
                     for i in range(min(evidence["registration"]["teams"], 48))
                 ]
     executable = (game / "FL_2027.exe").resolve(strict=True)
-    if direct:
+    if direct or knockout:
         ids, days = [], []
         native = list(read_fixtures(pid, executable, {11, 68, reg},
                                     match_ids=ids, day_lists=days, inspect=inspect))
@@ -58,11 +68,23 @@ def advanced_identity_checkpoint(pid, lab, label, *, direct=False):
         evidence["fixtures"] = [
             dict(match=mid, kind=kind, date=ymd, flags=flags, home=home, away=away,
                  calendar_days=[day for day, entries in enumerate(days)
-                                for entry in entries if entry == mid])
-            for mid, (rid, kind, ymd, flags, home, away, _) in zip(ids, native) if rid == reg
+                                for entry in entries if entry == mid],
+                 score=score if flags & 0x40 else None)
+            for mid, (rid, kind, ymd, flags, home, away, score) in zip(ids, native) if rid == reg
         ]
-        evidence["probe_log"] = [line for line in log.splitlines() if "DOMESTIC_POC_DIRECT:" in line]
-        if evidence["registration"] and len(evidence["fixtures"]) == len(evidence["round_details"]) == 1:
+        marker = "DOMESTIC_POC_KO:" if knockout else "DOMESTIC_POC_DIRECT:"
+        evidence["probe_log"] = [line for line in log.splitlines() if marker in line]
+        if knockout:
+            schedule_raw = bytes.fromhex(evidence.pop("schedule_raw"))
+            user = evidence["user_handle"] >> 14
+            for fixture in evidence["fixtures"]:
+                for day in fixture["calendar_days"]:
+                    if user in (fixture["home"], fixture["away"]):
+                        entry = schedule_raw[16 * day:16 * (day + 1)]
+                        match_word, regulation_word = unpack_from("<HH", entry)
+                        fixture["user_schedule"] = dict(match_word=match_word,
+                                                        regulation_word=regulation_word, raw=entry.hex())
+        if direct and evidence["registration"] and len(evidence["fixtures"]) == len(evidence["round_details"]) == 1:
             fixture = evidence["fixtures"][0]
             round_row = evidence["round_details"][0]
             registration = evidence["registration"]
@@ -144,19 +166,21 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--advanced-identity", action="store_true")
     mode.add_argument("--advanced-direct", action="store_true")
+    mode.add_argument("--advanced-knockout", action="store_true")
     args = parser.parse_args()
     lab = args.lab.resolve(strict=True)
     if lab.parent != ROOT / "out" or not args.label.replace("-", "").isalnum():
         parser.error("use a lab inside this worktree's out directory and an alphanumeric checkpoint label")
-    if args.advanced_identity or args.advanced_direct:
-        result = advanced_identity_checkpoint(args.pid, lab, args.label, direct=args.advanced_direct)
+    if args.advanced_identity or args.advanced_direct or args.advanced_knockout:
+        result = advanced_identity_checkpoint(args.pid, lab, args.label, direct=args.advanced_direct,
+                                              knockout=args.advanced_knockout)
     else:
         result = checkpoint(args.pid, lab, args.label)
     output = lab / (args.label + ".json")
     with output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
         stream.write("\n")
-    if args.advanced_direct:
+    if args.advanced_direct or args.advanced_knockout:
         print(f"{output}: {result['matches']} Advanced fixture(s)")
     elif args.advanced_identity:
         print(f"{output}: empty Advanced master {'observed' if result['empty_master'] else 'not established'}")

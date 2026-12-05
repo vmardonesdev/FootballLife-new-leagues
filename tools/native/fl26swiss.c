@@ -22003,11 +22003,10 @@ static const uint32_t* domestic_native_slot(unsigned char* round, uint16_t reg, 
   return found;
 }
 
-static int domestic_native_read(void* ctx, dk_round_key key, unsigned n, dk_fixture* out)
+static int domestic_native_read_bound(dk_round_key key, unsigned n, dk_fixture* out)
 {
-  (void)ctx;
   if (key.round.rules || key.round.second_day) return 0; /* live rules/second-leg readback are still gated */
-  if (!domestic_native_record(key) || !n || n > DK_MAX_ROUND_TIES) return 0;
+  if (!n || n > DK_MAX_ROUND_TIES) return 0;
   uint32_t cap;
   const unsigned char* table = car_matches(&cap); /* shared match-table layout */
   const unsigned char* day = domestic_calendar_day(key.round.day);
@@ -22059,6 +22058,12 @@ static int domestic_native_read(void* ctx, dk_round_key key, unsigned n, dk_fixt
     seen++;
   }
   return seen == known;
+}
+
+static int domestic_native_read(void* ctx, dk_round_key key, unsigned n, dk_fixture* out)
+{
+  (void)ctx;
+  return domestic_native_record(key) && domestic_native_read_bound(key, n, out);
 }
 
 static void domestic_native_create(void* ctx, dk_round_key key, unsigned n, unsigned index,

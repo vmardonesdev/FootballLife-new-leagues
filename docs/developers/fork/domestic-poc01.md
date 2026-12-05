@@ -145,6 +145,29 @@ This demonstrates direct creation and scheduling before stock admission for the 
 
 **Task telemetry.** DevKit v0.3.0. Local rollout `rollout-2026-12-05T17-35-23-01a247eb-28c2-7491-84c2-c66264d758e3.jsonl`, turn 3, started at `2026-12-05T20:46:46.823Z`, GPT-6.2 Sol / high. One operator intervention loaded the checkpoint and advanced one day. Use the DevKit reporter for reconciled duration and usage after turn closure.
 
+### Eight-club quarter-finals and player-routing stop
+
+The lab-only knockout build (`DOMESTIC_POC_REGISTER` and `DOMESTIC_POC_KNOCKOUT`) reused the canonical eight-club graph and the pinned `kcup` knockout kinds `0x33`, `0x34`, and `0x35`. It stages one entire round per write checkpoint, checks all fixture and round links before publication, and reconstructs feeder winners from played native matches before creating a later round. On recovery it rejects a partial round, orphan match, conflicting date, wrong opponent, or later round without completed feeders. The edition transition requires native cleanup of the old master and records before fresh creation. Recovery, advancement and rollover logic have yet to pass live acceptance.
+
+The retained Advanced checkpoint loaded under profile 20279902. DevKit v0.3.0 preflight and live signature and capacity checks passed. On internal day 213 the opening batch created four single legs under CID 131/regulation 255, kind `0x33`, in native round row 693. Independent readback found exactly one calendar entry for each fixture on internal day 223, August 12, 2026.
+
+| Tie | Native match | Canonical matchup |
+| --- | --- | --- |
+| 0 | 71352 | 71581 vs 71589 |
+| 1 | 71353 | 71584 vs 71585 |
+| 2 | 71354 | 71582 vs 71588 |
+| 3 | 71355 | 71583 vs 71586 |
+
+All eight clubs were published to the master, with the user club 71581 first. The active bit was set after publication and the rebuild returned the controller schedule owner to 71581. Unrelated match records, round records, and calendar days passed the batch fingerprint checks. Regulation 11 retained 56 fixtures.
+
+**Player routing failed.** The global calendar contained match 71352, but controller 0's day-223 schedule entry was empty (`ffffffff3700000003000000ffffffff`). The operator reported missing or incorrect Competition Info presentation, and the native snapshot had no selected competition or regulation. The launch remained on ordinary advancement with Fast Forward off. No fixture was played or simulated.
+
+The pinned FL27 schedule rebuild at VA `0x14158c820` calls the regulation date-vector reader at `0x14158ca89`. It checks for a matching round kind and leg at `0x14158cb6d` and `0x14158cb78` before calling the controller schedule writer at `0x14158cb82`. The empty vector bypasses that writer. The identity overlay provides no date declaration for 255, and the lab module had only written match dates and the global calendar. This identifies the contract to test next. Supply a lab-only regulation-255 date vector with one record per already scheduled kind and single leg 2, using the pinned `kc_dates` allocation and fill pattern. Recheck both controller placement and Competition Info independently. The presentation failure has no confirmed cause yet.
+
+Both lab processes were closed before match day without saving. The original save and journal matched their recorded hashes, and the original registration probe and manifest passed verification after restoration. The quarter-final sibling evidence is `out/domestic-poc-lab/knockout-quarter-finals-open.json` and `out/advanced-knockout/knockout-quarter-finals-sider.log`. Semi-finals, final, champion, save/reload, season rollover, manual play, and Mode B simulation remain pending.
+
+**Task telemetry.** DevKit v0.3.0. Local rollout `rollout-2026-12-05T17-35-23-01a247eb-28c2-7491-84c2-c66264d758e3.jsonl`, turn 4, started `2026-12-05T21:28:21.474Z`, GPT-6.2 Sol / high. One operator intervention loaded the checkpoint, advanced and checked Competition Info. Final reconciled usage and duration are available through the DevKit reporter after turn closure.
+
 ### Previously planned experiment sequence
 
 The original loader still intentionally rejects staged ownership to prevent Advanced writes without an execution contract. The matched on-disk `DAYCHK` bytes and actual install trace identify `daychk_handler` after the engine's day callback as the candidate for serialized game-thread execution. The Lua file-open tick is unsuitable as the primary trigger because native notes show it can miss days under Fast Forward. A later experimental caller should log and check thread identity, timeline and edition, and re-run recovery before creating anything after a reload. Bind only the exact new regulation in a lab-specific binary, with a separate experimental SteamID. The installed day hook verifies the entry point on this build. It does not prove Advanced registration or safe writes.

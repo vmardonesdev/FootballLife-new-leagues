@@ -1,17 +1,25 @@
 /* Included only by the explicitly built Advanced lab registration module.
    One match, one callback, and no retry or rollback of a partial native write. */
-static uint64_t domestic_poc_hash_except(const unsigned char* table, size_t rows,
-                                         size_t stride, size_t excluded)
+static uint64_t domestic_poc_hash_range(const unsigned char* table, size_t rows,
+                                        size_t stride, size_t excluded, size_t count)
 {
   uint64_t hash = UINT64_C(14695981039346656037);
   for (size_t i = 0; i < rows; ++i) {
-    if (i == excluded) continue;
+    if (i >= excluded && i - excluded < count) continue;
     const unsigned char* row = table + i * stride;
     for (size_t j = 0; j < stride; ++j)
       hash = (hash ^ row[j]) * UINT64_C(1099511628211);
   }
   return hash;
 }
+
+#ifndef DOMESTIC_POC_KNOCKOUT
+static uint64_t domestic_poc_hash_except(const unsigned char* table, size_t rows,
+                                         size_t stride, size_t excluded)
+{
+  return domestic_poc_hash_range(table, rows, stride, excluded, 1);
+}
+#endif
 
 static int domestic_poc_direct_signatures(void)
 {
@@ -27,7 +35,7 @@ static int domestic_poc_direct_signatures(void)
 }
 
 static int domestic_poc_free_day(const unsigned char* calendar, const unsigned char* matches,
-                                  unsigned cap, int now, const uint32_t clubs[2])
+                                  unsigned cap, int now, const uint32_t* clubs, unsigned count)
 {
   for (int day = now + 7; day <= now + 35 && day / 365 == now / 365; ++day) {
     const unsigned char* entry = calendar + (size_t)(day % 365) * lay_day_size();
@@ -42,14 +50,17 @@ static int domestic_poc_free_day(const unsigned char* calendar, const unsigned c
       int scheduled = ko_mdate(m);
       if (scheduled < day - 2 || scheduled > day + 2) continue;
       uint32_t home = *(const uint32_t*)(m + 0x14), away = *(const uint32_t*)(m + 0x18);
-      if (scheduled == day || same_club(home, clubs[0]) || same_club(away, clubs[0])
-          || same_club(home, clubs[1]) || same_club(away, clubs[1])) { empty = 0; break; }
+      if (scheduled == day) { empty = 0; break; }
+      for (unsigned c = 0; c < count; ++c)
+        if (same_club(home, clubs[c]) || same_club(away, clubs[c])) { empty = 0; break; }
+      if (!empty) break;
     }
     if (empty) return day;
   }
   return -1;
 }
 
+#ifndef DOMESTIC_POC_KNOCKOUT
 static const char* domestic_poc_direct(int now)
 {
   enum { cid = 131, reg = 255, kind = 0x2e };
@@ -97,7 +108,7 @@ static const char* domestic_poc_direct(int now)
     return "allocator capacity or match ID collision";
 
   const unsigned char* calendar = block + lay_calendar();
-  int date = domestic_poc_free_day(calendar, matches, match_cap, now, clubs);
+  int date = domestic_poc_free_day(calendar, matches, match_cap, now, clubs, 2);
   if (date < 0) return "conflict-free date";
   int day = date % 365;
   const unsigned char* entry = calendar + (size_t)day * lay_day_size();
@@ -175,3 +186,4 @@ static void domestic_poc_register(void)
   const char* failure = domestic_poc_direct(2026 * 365 + 213);
   if (failure) logf("DOMESTIC_POC_DIRECT: STOP at %s; close without saving", failure);
 }
+#endif

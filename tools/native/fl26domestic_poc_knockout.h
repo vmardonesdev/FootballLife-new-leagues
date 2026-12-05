@@ -1,0 +1,241 @@
+/* Isolated FL27 131/255 experiment. No runtime owner, stock suppression or
+   production activation. A failed batch is terminal; reload a clean save. */
+enum { POC_CID = 131, POC_REG = 255, POC_USER = 71581 };
+static const uint8_t POC_KINDS[] = {0x33, 0x34, 0x35};
+
+typedef struct {
+  unsigned char* block;
+  unsigned char* master;
+  const unsigned char* matches;
+  const unsigned char* rounds;
+  const unsigned char* calendar;
+  uint32_t match_cap;
+} poc_native;
+
+static int poc_knockout_tables(poc_native* p)
+{
+  unsigned char* own = ((owner_fn)(uintptr_t)(g_base + OWNER_RVA))();
+  if (!own || !(p->block = *(unsigned char**)(own + 0x48))) return 0;
+  p->master = get_rec(POC_REG);
+  p->matches = car_matches(&p->match_cap);
+  const unsigned char* bound = (const unsigned char*)(g_base + 0x1579e2e);
+  const unsigned char* base = (const unsigned char*)(g_base + 0x1579e38);
+  if (!p->master || *(uint16_t*)p->master != POC_REG
+      || *(uint32_t*)(p->master + 0x80) != POC_CID || *(uint32_t*)(p->master + 0x84) != 3
+      || *(uint16_t*)(p->master + 0x76) != 0xffff || !p->matches || p->match_cap <= 65536
+      || lay_today() <= lay_calendar() || (lay_today() - lay_calendar()) % 365
+      || lay_day_ids() < 4 || lay_day_size() > 40000
+      || memcmp(bound, "\x81\xfb", 2) || memcmp(base, "\x48\x8d\xbe", 3)
+      || *(const uint32_t*)(bound + 2) != RT_N || *(const uint32_t*)(base + 3) != RT_OFF
+      || !RT_N || RT_N > 65536) return 0;
+  p->rounds = p->block + RT_OFF;
+  p->calendar = p->block + lay_calendar();
+  return 1;
+}
+
+static unsigned poc_calendar_hits(const poc_native* p, uint32_t id)
+{
+  unsigned hits = 0;
+  for (unsigned day = 0; day < 365; ++day)
+    for (int i = 0; i < lay_day_ids(); ++i)
+      hits += lay_day_id(p->calendar + (size_t)day * lay_day_size(), i) == id;
+  return hits;
+}
+
+static const char* poc_knockout_make(const poc_native* p, int now, unsigned r,
+                                    unsigned n, uint32_t pairs[4][2])
+{
+  const unsigned kind = POC_KINDS[r];
+  uint32_t user = *(uint32_t*)(p->block + USER_CLUB_OFF);
+  uint32_t* owner = (uint32_t*)(p->block + SCHED_OWNER_OFF);
+  uint32_t clubs[8], published[8];
+  if (user >> 14 != POC_USER || !real_club(user) || *owner != user) return "user schedule owner";
+  for (unsigned i = 0; i < n; ++i)
+    for (unsigned side = 0; side < 2; ++side) {
+      uint32_t h = club_of_id(pairs[i][side]);
+      if (h >> 14 != pairs[i][side] || !real_club(h)) return "canonical round entrant";
+      clubs[2 * i + side] = h;
+    }
+  int date = domestic_poc_free_day(p->calendar, p->matches, p->match_cap, now, clubs, 2 * n);
+  if (date < 0) return "conflict-free round date";
+  unsigned day = (unsigned)(date % 365);
+  const unsigned char* calendar_day = p->calendar + (size_t)day * lay_day_size();
+  unsigned first = 65536, end = p->match_cap < 131071 ? p->match_cap : 131071;
+  while (first < end && (uint16_t)kc_mid(p->matches + (size_t)first * MATCH_STRIDE) != 0xffff) ++first;
+  if (first + n > end) return "round match capacity";
+  for (unsigned i = first; i < first + n; ++i)
+    if ((uint16_t)kc_mid(p->matches + (size_t)i * MATCH_STRIDE) != 0xffff
+        || (uint16_t)kc_mid(p->matches + (size_t)(i & 0xffff) * MATCH_STRIDE) != 0xffff)
+      return "match allocation range or twin";
+  unsigned round_index = 0;
+  for (; round_index < RT_N; ++round_index) {
+    const unsigned char* row = p->rounds + (size_t)round_index * RT_REC;
+    if (*(const uint16_t*)row == 0xffff && (*(const uint32_t*)(row + 0x204) >> 26) == 0x37) break;
+  }
+  if (round_index == RT_N || ko_round(POC_REG, kind)) return "round allocation capacity";
+
+  uint64_t m_hash = domestic_poc_hash_range(p->matches, p->match_cap, MATCH_STRIDE, first, n);
+  uint64_t r_hash = domestic_poc_hash_range(p->rounds, RT_N, RT_REC, round_index, 1);
+  uint64_t c_hash = domestic_poc_hash_range(p->calendar, 365, lay_day_size(), day, 1);
+  if (!r) {
+    if (!domestic_empty_master(p->master, POC_REG, POC_CID) || !start_stage(0, POC_REG)
+        || get_rec(POC_REG) != p->master || *(uint16_t*)(p->master + 0x2fc) != now / 365
+        || rec_count(p->master) || (p->master[0x305] & 1) || ccup_matches(POC_REG))
+      return "started empty master";
+  }
+  logf("DOMESTIC_POC_KO: batch begin round %u day %u count %u match %u round-slot %u active %u",
+       r + 1, day, n, first, round_index, p->master[0x305] & 1u);
+  u32vec vec = {clubs, clubs + 2 * n, clubs + 2 * n};
+  unsigned char schedule_ctx[256] = {0};
+  for (unsigned i = 0; i < n; ++i) {
+    if (!((kc_create_fn)(uintptr_t)(g_base + CREATE_RVA))(0, &vec, POC_REG, kind, 2, i))
+      return "native maker refused";
+    unsigned char* round = ko_round(POC_REG, kind);
+    uint32_t* slot = (uint32_t*)domestic_native_slot(round, POC_REG, kind, i, n);
+    unsigned char* match = slot ? ko_match(*(const uint16_t*)(slot + 2), POC_REG) : 0;
+    if (round != p->rounds + (size_t)round_index * RT_REC || ko_slots(round) != (int)(i + 1)
+        || !match || match != p->matches + (size_t)(first + i) * MATCH_STRIDE
+        || kc_mid(match) != first + i || match[6] != kind || (match[7] & 0x70) != 0x20
+        || poc_calendar_hits(p, first + i)) return "partial or unexpected maker allocation";
+    slot[0] = *(uint32_t*)(match + 0x14) = clubs[2 * i];
+    slot[1] = *(uint32_t*)(match + 0x18) = clubs[2 * i + 1];
+    ((kc_sched_fn)(uintptr_t)(g_base + KC_SCHED_RVA))(schedule_ctx, day, first + i);
+    if (ko_mdate(match) != date || poc_calendar_hits(p, first + i) != 1
+        || *(const uint16_t*)(calendar_day + lay_day_count()) != i + 1)
+      return "partial or duplicate calendar publication";
+  }
+
+  /* kcup publishes the user first, then the other round clubs in order. */
+  unsigned count = 0;
+  for (unsigned i = 0; i < 2 * n; ++i) if (clubs[i] == user) published[count++] = user;
+  for (unsigned i = 0; i < 2 * n; ++i) if (clubs[i] != user) published[count++] = clubs[i];
+  u32vec field = {published, published + count, published + count};
+  ((setclr_fn)(uintptr_t)g_tramp_setcl)(POC_REG, &field, 1);
+  run_flush();
+  if (get_rec(POC_REG) != p->master || rec_count(p->master) != count
+      || memcmp(rec_clubs(p->master), published, count * sizeof *published))
+    return "round club publication";
+  sched_rebuild("Domestic PoC knockout round");
+  dk_fixture rows[4];
+  dk_round_key key = {POC_CID, POC_REG, (uint32_t)(now / 365), {.day = date, .kind = kind}, 0};
+  if (!domestic_native_read_bound(key, n, rows)
+      || domestic_poc_hash_range(p->matches, p->match_cap, MATCH_STRIDE, first, n) != m_hash
+      || domestic_poc_hash_range(p->rounds, RT_N, RT_REC, round_index, 1) != r_hash
+      || domestic_poc_hash_range(p->calendar, 365, lay_day_size(), day, 1) != c_hash
+      || *(const uint16_t*)(calendar_day + lay_day_count()) != n)
+    return "batch readback or unrelated state change";
+  for (unsigned i = 0; i < n; ++i) {
+    if (rows[i].status != DK_PENDING || rows[i].home != pairs[i][0] || rows[i].away != pairs[i][1]
+        || poc_calendar_hits(p, rows[i].match) != 1) return "fixture identities after rebuild";
+    logf("DOMESTIC_POC_KO: round %u tie %u match %u day %u %u v %u",
+         r + 1, i, rows[i].match, day, rows[i].home, rows[i].away);
+  }
+  logf("DOMESTIC_POC_KO: round %u ready, %u clubs, master active %u, schedule owner %08x",
+       r + 1, count, p->master[0x305] & 1u, *owner);
+  return 0;
+}
+
+static const char* poc_knockout_tick(int now)
+{
+  static unsigned prior_complete, prior_champion;
+  unsigned year = (unsigned)now / 365;
+  uint32_t packet[] = {
+    1, POC_CID, POC_REG, year, 8, 71581,71582,71583,71584,71585,71586,71588,71589,
+    4, 1,8, 4,5, 2,7, 3,6, 2, 9,10, 11,12, 1, 13,14
+  };
+  poc_native native = {0};
+  domestic_knockout cup = {0};
+  if (!poc_knockout_tables(&native) || !dk_init(&cup, packet, sizeof packet / sizeof *packet))
+    return "native layout or eight-club graph";
+  unsigned counts[3] = {0}, indices[3];
+  unsigned total = 0;
+  int existing = 0;
+  for (unsigned i = 0; i < RT_N; ++i) {
+    unsigned char* row = (unsigned char*)native.rounds + (size_t)i * RT_REC;
+    if (*(uint16_t*)row != POC_REG) continue;
+    unsigned kind = *(uint32_t*)(row + 0x204) >> 26;
+    unsigned r = 0;
+    while (r < 3 && POC_KINDS[r] != kind) ++r;
+    if (r == 3 || counts[r] || ko_slots(row) != (int)dk_ties(&cup, r)) return "partial or unknown native round";
+    counts[r] = (unsigned)ko_slots(row);
+    indices[r] = i;
+    total += counts[r];
+    existing = 1;
+  }
+  if (total != (unsigned)ccup_matches(POC_REG)) return "orphan match or incomplete round";
+  unsigned start = *(uint16_t*)(native.master + 0x2fc);
+  /* Wait for the native season transition to remove prior records. Never
+     reuse or clear records while the old edition is still visible. */
+  if (existing && start != year) return now % 365 < 213 ? 0 : "prior edition records survived rollover";
+  if (!existing && now % 365 < 213) return 0;
+  if (!existing && start != 0xffff) return "started master has no matches";
+  int last_date = 0;
+  for (unsigned r = 0; r < 3; ++r) {
+    unsigned n = dk_ties(&cup, r);
+    uint32_t pairs[4][2];
+    for (unsigned i = 0; i < n; ++i)
+      if (dk_pair(&cup, POC_CID, POC_REG, year, cup.end[r] + i, pairs[i]) != 1)
+        return "unresolved feeder";
+    if (!counts[r]) {
+      for (unsigned later = r + 1; later < 3; ++later)
+        if (counts[later]) return "later round appeared before its feeder";
+      if (r && now <= last_date) return 0;
+      return poc_knockout_make(&native, now, r, n, pairs);
+    }
+    unsigned char* round = (unsigned char*)native.rounds + (size_t)indices[r] * RT_REC;
+    const uint32_t* slot = domestic_native_slot(round, POC_REG, POC_KINDS[r], 0, n);
+    const unsigned char* match = slot ? ko_match(*(const uint16_t*)(slot + 2), POC_REG) : 0;
+    int date = match ? ko_mdate(match) : -1;
+    dk_fixture rows[4];
+    dk_round_key key = {POC_CID, POC_REG, year, {.day = date, .kind = POC_KINDS[r]}, 0};
+    if (date / 365 != (int)year || date <= last_date || !domestic_native_read_bound(key, n, rows))
+      return "inconsistent saved fixture dates or links";
+    last_date = date;
+    unsigned played = 0;
+    for (unsigned i = 0; i < n; ++i) {
+      if (rows[i].status == DK_ABSENT || rows[i].home != pairs[i][0] || rows[i].away != pairs[i][1]
+          || poc_calendar_hits(&native, rows[i].match) != 1) return "fixture recovery mismatch";
+      if (rows[i].status == DK_PLAYED) {
+        if (!dk_result(&cup, POC_CID, POC_REG, year, cup.end[r] + i, rows[i].winner))
+          return "winner does not belong to its tie";
+        ++played;
+      }
+    }
+    if (played != n) {
+      for (unsigned later = r + 1; later < 3; ++later)
+        if (counts[later]) return "later round appeared before results";
+      if (now > date + 1) return "scheduled round still pending after its day";
+      if (prior_complete != r) {
+        prior_complete = r;
+        logf("DOMESTIC_POC_KO: recovered round %u day %d with %u/%u results", r + 1, date % 365, played, n);
+      }
+      return 0;
+    }
+  }
+  unsigned champion = dk_champion(&cup);
+  if (champion && (prior_champion != champion || prior_complete != 3)) {
+    prior_complete = 3;
+    prior_champion = champion;
+    logf("DOMESTIC_POC_KO: champion %u edition %u verified from all seven results", champion, year);
+  }
+  return champion ? 0 : "missing final winner";
+}
+
+static void domestic_poc_register(void)
+{
+  static int profile, failed, last = -1, timeline = -1;
+  if (failed || !g_tramp_daychk || g_domestic_declared || g_kc.on) return;
+  if (!profile) profile = domestic_poc_profile() ? 1 : -1;
+  int now = game_date();
+  if (profile < 0 || now < 2026 * 365 + 213 || now >= 2028 * 365 || !domestic_poc_source()
+      || (last == now && timeline == g_timeline)) return;
+  last = now;
+  timeline = g_timeline;
+  int knockout;
+  const char* failure = domestic_poc_direct_signatures() && ccup_of(POC_REG, &knockout) < 0
+      ? poc_knockout_tick(now) : "signature or stock cup conflict";
+  if (failure) {
+    failed = 1;
+    logf("DOMESTIC_POC_KO: STOP at %s; close without saving", failure);
+  }
+}
