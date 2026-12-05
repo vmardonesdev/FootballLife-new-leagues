@@ -2,6 +2,79 @@
    production activation. A failed batch is terminal; reload a clean save. */
 enum { POC_CID = 131, POC_REG = 255, POC_USER = 71581 };
 static const uint8_t POC_KINDS[] = {0x33, 0x34, 0x35};
+static const unsigned POC_TIES[] = {4, 2, 1};
+static int poc_date_fault;
+
+static int poc_knockout_profile(void)
+{
+  static int profile;
+  if (!profile) profile = domestic_poc_profile() ? 1 : -1;
+  return profile > 0;
+}
+
+/* The date hook reads the actual match dates, including after a load.
+   The engine allocates and frees the caller's vector, as in kc_dates. */
+static int poc_knockout_dates(uint64_t reg, vec_t* vec, uint64_t* result)
+{
+  if ((uint16_t)reg != POC_REG || !g_tramp_date || g_domestic_declared || g_kc.on
+      || !poc_knockout_profile()) return 0;
+  unsigned char* master = get_rec(POC_REG);
+  if (!master || *(uint32_t*)(master + 0x80) != POC_CID || *(uint32_t*)(master + 0x84) != 3
+      || *(uint16_t*)(master + 0x76) != 0xffff) return 0;
+  int year = *(uint16_t*)(master + 0x2fc);
+  if (year < 2026 || year > 2027 || game_date() / 365 != year) return 0;
+
+  date_t records[sizeof POC_KINDS] = {0};
+  unsigned count = 0;
+  for (unsigned r = 0; r < sizeof POC_KINDS; ++r) {
+    unsigned kind = POC_KINDS[r], n = POC_TIES[r];
+    unsigned char* round = ko_round(POC_REG, kind);
+    if (!round || ko_slots(round) != (int)n) break; /* before or within a batch */
+    int day = -1;
+    for (unsigned i = 0; i < n; ++i) {
+      const uint32_t* slot = domestic_native_slot(round, POC_REG, kind, i, n);
+      unsigned char* match = slot ? ko_match(*(const uint16_t*)(slot + 2), POC_REG) : 0;
+      int date = match ? ko_mdate(match) : -1;
+      if (!match || match[6] != kind || (match[7] & 0x30) != 0x20
+          || date / 365 != year || (day >= 0 && day != date % 365)) {
+        day = -1;
+        break;
+      }
+      day = date % 365;
+    }
+    if (day < 0) break; /* the last tie may not be dated yet */
+    if (count && (unsigned)day <= records[count - 1].day) break;
+    records[count++] = (date_t){(unsigned)day, kind, 2};
+  }
+  if (!count) return 0;
+
+  *result = ((date_fn)(uintptr_t)g_tramp_date)((reg & ~(uint64_t)0xffff) | 17, vec);
+  uintptr_t b = (uintptr_t)vec->b, e = (uintptr_t)vec->e, c = (uintptr_t)vec->c;
+  int valid = b && !(b % _Alignof(date_t)) && b <= e && e <= c
+      && !((e - b) % sizeof(date_t)) && !((c - b) % sizeof(date_t));
+  if (!valid || (e - b) / sizeof(date_t) < count) {
+    if (valid) vec->e = vec->b; /* retain the engine's storage for its destructor */
+    poc_date_fault = 1;
+    logf("DOMESTIC_POC_KO: date vector rejected for regulation %u (%u requested)", POC_REG, count);
+    return 1;
+  }
+  memcpy(vec->b, records, count * sizeof *records);
+  vec->e = vec->b + count * sizeof *records;
+  static int last_timeline = -1;
+  static unsigned last_count, calls;
+  if (last_timeline != g_timeline || last_count != count) {
+    last_timeline = g_timeline;
+    last_count = count;
+    calls = 0;
+  }
+  if (++calls <= 2) {
+    logf("DOMESTIC_POC_KO: dates reg %u year %d query %u used %u borrowed %u capacity %u tail %u/%u/%u",
+         POC_REG, year, calls, count, (unsigned)((e - b) / sizeof(date_t)),
+         (unsigned)((c - b) / sizeof(date_t)), records[count - 1].day,
+         records[count - 1].round, records[count - 1].kind);
+  }
+  return 1;
+}
 
 typedef struct {
   unsigned char* block;
@@ -223,17 +296,18 @@ static const char* poc_knockout_tick(int now)
 
 static void domestic_poc_register(void)
 {
-  static int profile, failed, last = -1, timeline = -1;
+  static int failed, last = -1, timeline = -1;
   if (failed || !g_tramp_daychk || g_domestic_declared || g_kc.on) return;
-  if (!profile) profile = domestic_poc_profile() ? 1 : -1;
   int now = game_date();
-  if (profile < 0 || now < 2026 * 365 + 213 || now >= 2028 * 365 || !domestic_poc_source()
+  if (!poc_knockout_profile() || now < 2026 * 365 + 213 || now >= 2028 * 365 || !domestic_poc_source()
       || (last == now && timeline == g_timeline)) return;
   last = now;
   timeline = g_timeline;
   int knockout;
-  const char* failure = domestic_poc_direct_signatures() && ccup_of(POC_REG, &knockout) < 0
-      ? poc_knockout_tick(now) : "signature or stock cup conflict";
+  const char* failure = "signature or stock cup conflict";
+  if (domestic_poc_direct_signatures() && ccup_of(POC_REG, &knockout) < 0)
+    failure = poc_date_fault ? "date vector capacity" : poc_knockout_tick(now);
+  if (!failure && poc_date_fault) failure = "date vector capacity during rebuild";
   if (failure) {
     failed = 1;
     logf("DOMESTIC_POC_KO: STOP at %s; close without saving", failure);

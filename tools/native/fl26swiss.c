@@ -17358,6 +17358,10 @@ static void career_mark(const char* where)
     logf("fl26swiss: a new career, built on day %d (%s)", t, where);
   }
 }
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT)
+static int poc_knockout_dates(uint64_t reg, vec_t* vec, uint64_t* result);
+#endif
+
 uint64_t date_handler(uint64_t reg, void* vec)
 {
   uint16_t id = (uint16_t)reg;
@@ -17377,6 +17381,9 @@ uint64_t date_handler(uint64_t reg, void* vec)
     if (k >= 0 && ccup_world(&g_ccup[k])) return ccup_dates(k, ko, id, reg, vec);
   }
   if (vec) {
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT)
+    { uint64_t rv; if (poc_knockout_dates(reg, vec, &rv)) return rv; }
+#endif
     { uint64_t krv; if (kc_dates(reg, vec, &krv)) return krv; }   /* kcup: one regulation, its kinds dated */
     /* a league cup's pre-round: reg 2's records (the same tie of it), on the pre-round's days */
     int tk, li = lpre_of(id, &tk);
