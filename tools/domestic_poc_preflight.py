@@ -50,7 +50,7 @@ def inspect_executable(path):
     data, sections, _base = boundscan.image()
     source = (ROOT / "tools/native/fl26swiss.c").read_text(encoding="utf-8")
     anchors = {}
-    for name in ("GEN", "DATE", "GROUP"):
+    for name in ("GEN", "DATE", "GROUP", "DAYCHK"):
         rva = int(re.search(rf"#define {name}_RVA\s+(0x[0-9a-f]+)", source, re.I)[1], 16)
         signature = re.search(rf"SIG_{name}\[\d+\]\s*=\s*\{{([^}}]+)\}}", source)[1]
         expected = bytes(int(value, 16) for value in re.findall(r"0x[0-9a-f]+", signature, re.I))

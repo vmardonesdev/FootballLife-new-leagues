@@ -1,6 +1,6 @@
 # Domestic Cups native viability · PoC 0–1
 
-**Status.** Offline preflight reproduced. Live Classic control and Advanced PoC-1 are blocked. No Football Life process was launched and no live run was observed.
+**Status.** The isolated FL27 Classic lab launched and loaded the DomesticPoC overlay. Native readback attached to that exact process before Master League creation. Classic registration and fixture checks await the first in-game checkpoint. Advanced remains blocked.
 
 ## Evidence audit
 
@@ -37,8 +37,9 @@ Use a fresh output directory. `evidence.json` includes the recipes, matched fiel
 
 | Runtime checkpoint | Classic control | Advanced PoC-1 |
 | --- | --- | --- |
-| Isolated launch and new Master League | BLOCKED — no verified lab launch and save routing | BLOCKED — same environmental gate |
-| Native registration, unique identity, entrants and opening fixtures | NOT TESTED | BLOCKED — loader explicitly rejects the declared owner and there is no live runner binding |
+| Isolated launch | PASS — FL27 window, exact lab process and overlay, native save resolver and day hook verified | NOT TESTED |
+| New Master League | NOT TESTED — operator interaction required | NOT TESTED |
+| Native registration, unique identity, entrants and opening fixtures | NOT TESTED — zero target fixtures before career creation | BLOCKED — loader explicitly rejects the declared owner and there is no live runner binding |
 | Calendar visibility, AI simulation and played result | NOT TESTED | NOT TESTED |
 | Winner-dependent advancement | NOT TESTED | NOT TESTED |
 | Seven actual matches and edition champion | NOT TESTED | NOT TESTED |
@@ -46,13 +47,31 @@ Use a fresh output directory. `evidence.json` includes the recipes, matched fiel
 | Next-season generation and no stale state | NOT TESTED | NOT TESTED |
 | Unrelated competitions, Master League loading, day advance and anomalies | NOT TESTED | NOT TESTED |
 
-### Exact blockers and next experiment
+### Recovered infrastructure and verified lab
 
-The prior FL27 isolation documentation refers to `central_probe_launch.ps1`, `VerifyRouting`, `leagues_live_audit.ps1` and isolated profiles. The launch scripts and a usable isolated executable/overlay were not found in the current checkout or searched local artifact folders. Existing restored profile vaults are historical evidence. The only executable located was under the live installation. In this setup the game reads its SteamID from the `sys.ini` beside that executable, and the Sider profile and CPK load order are separate. A different working directory alone establishes neither save nor overlay isolation.
+QOL retains the CONCACAF launcher and its native auditor. Historical `Verify` failed on a missing `amd_ags_x64.dll`. Its package also lacks the game executable. The ML Performance reference profile still contains the older 458,910,720-byte executable with SHA-256 beginning `64382330`. SteamID 20271127, that executable, and its saves were left untouched. The small-candidate package lacks an executable. Neither historical package was launched.
 
-Provide the earlier verified launcher and its reusable lab root, or an already provisioned FL27 lab executable with an independent SteamID and writable isolated overlay, logs and save routing. Before launch, verify the executable path and hash, distinct profile IDs for Classic and Advanced, resolved save directories, Sider configuration, loaded root and allowed writes. Keep production paths out of the write set. Reuse the prior backup and restore procedure only if it applies to that lab. Inventory and hash any existing lab configuration being replaced, then compare after restoration. Do not redirect or park the operator's active Documents tree for this PoC. Use no full game copy.
+The new Classic lab is under worktree `out/domestic-poc-lab/FL27`. It uses a single approved copy of the current 27.1.2 executable, copies of the existing Classic modules and Sider, and junctions to the same shared `Data` and `download` archives used by the historical lab. It has only the generated DomesticPoC overlay. The launcher hashes the lab files and checks shared junction targets. Preparation generated the per-world region headings against the real executable. The Classic Build retained CID 131, regulation 255 and `dates 255 like=23`.
 
-1. **Run the generated Classic control first.** Start a fresh 2026 Master League with the first club in the PoC Eight league. Record the exact team and first day. Record elapsed launch-to-career load and elapsed wall time for three ordinary day advances in the first playable week. Open Competition Info and the calendar. Record the cup ID and regulation, participants, opening fixtures and the three dates shown, plus one stock cup and one league as controls. Save before the quarter-finals, simulate the opening round, then save a second checkpoint. Follow the winners through the final and record the champion. Exit both processes, relaunch the same lab profile, and load each checkpoint once. Attempt rollover after the first edition checks.
+The native save resolver selected `OneDrive\\Documentos\\SPGAME\\Football Life\\20279901\\save` in the interactive account after the unused SteamID was seeded from two experimental setup files. The managed shell resolved a different Documents directory, so run profile and launch verification in the same interactive Windows account that will play the game. No production or research profile was moved. The first lab launch produced a responsive **SP Football Life 2027** window, PID 18536. Its Sider log identified the local DomesticPoC root, 8,042 applied caps patches, and the Swiss day hook installed at `0x141314fc0`. A read-only audit of that executable and PID reported zero fixtures for the three target regulations before creating a career. The audit rejected a PID belonging to another executable.
+
+From the worktree, reproduce the one-time lab setup with the following commands. Reuse the existing lab and profile for resumption. Supply the local production game path for read-only inputs, the extracted FL27 tables and the historical QOL `validation/profile-seed` directory.
+
+```powershell
+.\\tools\\domestic_poc_lab.ps1 -Mode Prepare -GameSource $Game -Tables $Tables -Python $Python
+.\\tools\\domestic_poc_lab.ps1 -Mode SeedProfile -Seed $Seed
+.\\tools\\domestic_poc_lab.ps1 -Mode VerifyRouting
+.\\tools\\domestic_poc_lab.ps1 -Mode Launch
+python tools/domestic_poc_readback.py --pid <reported-PID> --label classic-before-quarter-finals
+```
+
+The readback reuses the Central American Cup's exact-process guard and native scanner. It records IDs, dates, participants, matches, results, score-derived winners, calendar membership and control fixture counts. The pre-career result and filtered startup trace are retained in the lab directory. For later cleanup, close the lab game and Sider. `-Mode ArchiveProfile` checks the ownership token and verifies hashes of the moved lab profile. It has not been run on the live lab. Leaving the lab stopped and its profile intact preserves evidence for resumption.
+
+### Next experiment
+
+The original loader still intentionally rejects staged ownership to prevent Advanced writes without an execution contract. The matched on-disk `DAYCHK` bytes and actual install trace identify `daychk_handler` after the engine's day callback as the candidate for serialized game-thread execution. The Lua file-open tick is unsuitable as the primary trigger because native notes show it can miss days under Fast Forward. A later experimental caller should log and check thread identity, timeline and edition, and re-run recovery before creating anything after a reload. Bind only the exact new regulation in a lab-specific binary, with a separate experimental SteamID. The installed day hook verifies the entry point on this build. It does not prove Advanced registration or safe writes.
+
+1. **Run the generated Classic control first.** Start a fresh 2026 Master League with **PoC Eight 01** (club 71581) in the **PoC Eight** league under San Marino. Record the exact team and first day. Record elapsed launch-to-career load and elapsed wall time for three ordinary day advances in the first playable week. Open Competition Info and the calendar. Record the cup ID and regulation, participants, opening fixtures and the three dates shown, plus one stock cup and one league as controls. Save before the quarter-finals, simulate the opening round, then save a second checkpoint. Follow the winners through the final and record the champion. Exit both processes, relaunch the same lab profile, and load each checkpoint once. Attempt rollover after the first edition checks.
 2. **Implement an experimental caller only against the verified lab.** Make the switch PoC-specific and check the exact executable, world, regulation, edition, existing ownership and loaded records. Use `kc_register` as the reference for stage start, accidental stock entrants and `REGALL`. Use `kc_dates` for the date-vector precedent, not a new hardcoded stock regulation. Prove the candidate has no matches or conflicting stock owners, that its registration creates none on its own, and that the loaded roster and planned dates are usable. Bind the existing runner on the game thread and reserve just three kinds. Start with registration and the four quarter-finals. Fail closed on unexpected stock fixtures, missing identity, date or roster evidence. Do not arm the Join door. The current loader throws before Swiss install and Swiss separately rejects a declared staged world with status 93. Bypassing either rejection by itself leaves registration, dated calendar records and the runner callback unbound.
 3. **Collect progression evidence only after registration succeeds.** Log the loaded CID, regulation, edition, day, kind, fixture ID, two entrants and match status or winner from native readback. Capture one calendar/Competition Info image for the opening and one for the final. Simulate the opening round, manually play one eligible match if practical, and compare every advancing club to its feeder result. Capture again after early and late full-process reloads and verify stable IDs and outcomes. Record a champion only when the final result is verified. For next season, require confirmed cleanup and fresh roster and edition inputs. Reuse the native dump or audit collector if it is restored with the lab and validated against that exact executable. Keep mismatch logs, stop at the first unrecoverable anomaly, and close only the two lab processes.
 
