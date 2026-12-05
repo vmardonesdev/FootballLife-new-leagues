@@ -1,5 +1,9 @@
 {
  "text": {
+  "Domestic": "Nacional",
+  "Flexible Knockout": "Eliminación flexible",
+  "Staggered Knockout": "Eliminación escalonada",
+  "Groups + Knockout": "Grupos + eliminación",
   "Checked configuration: effective / standard places": "Configuración verificada: plazas efectivas / estándar",
   "Last Build: effective / standard places. Current configuration has not been checked.": "Último Build: plazas efectivas / estándar. La configuración actual aún no se ha verificado.",
   "Standard quotas. Current competition availability has not been checked.": "Cupos estándar. La disponibilidad actual de competiciones aún no se ha verificado.",

@@ -493,7 +493,7 @@ class Leagues(BuilderPage):
             "- ours: a league your world adds; Edit league changes its clubs, format and division.\n"
             "- changed: a league of the game you changed.\n\n"
             "Drag a league up or down to put the leagues of a continent in order.\n"
-            "Cups > Game Countries / Our Countries edits domestic cups.\n"
+            "Cups > Domestic edits domestic cups.\n"
             "Cups > Continental > Competitions manages continental competitions; Qualification edits their places.\n"
             "UEFA Ranking and First-season clubs are in Cups > Continental > UEFA > Qualification.\n"
             "Game content > Trophies manages trophy assignments.\n"

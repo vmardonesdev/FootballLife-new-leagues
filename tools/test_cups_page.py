@@ -82,6 +82,18 @@ def recipe():
                 {"name": "Other", "others": "europe", "clubs": 1}]}
 
 
+def activate_cups(page, index):
+    """Select the legacy leaf or the existing continental/international tab."""
+    if index >= 2:
+        page.tabs.setCurrentIndex(index - 1)
+        return
+    page.tabs.setCurrentWidget(page.domestic_section["body"])
+    editor = page.domestic_section["editor"]
+    source = ("game", "ours")[index]
+    item = next(item for key, item in editor.items.items() if key[0] == source)
+    editor.tree.setCurrentItem(item)
+
+
 def run():
     app = App()
     project = app.project
@@ -94,7 +106,8 @@ def run():
     qa.processEvents()
     game, ours = page.sections
     ge, oe = game["editor"], ours["editor"]
-    ok("real page with four sections (International: feature/cwc32)", page.tabs.count() == 4)
+    ok("Domestic replaces both country tabs without hiding Continental or International",
+       [page.tabs.tabText(i) for i in range(page.tabs.count())] == ["Domestic", "Continental", "International"])
     ok("Game keeps seven columns", ge.table.columnCount() == 7)
     ok("Our keeps ten columns and only eligible leagues", oe.table.columnCount() == 10
        and oe.keys() == ["Alpha", "Beta", "Existing calendar"])
@@ -111,9 +124,9 @@ def run():
     ge.search.setText("Beta")
     ok("filter hides a row without losing its draft", ge.table.isRowHidden(0)
        and ge.rows[0][2].text() == "Draft game cup")
-    page.tabs.setCurrentIndex(1)
+    activate_cups(page, 1)
     oe.rows[0][1][1].setText("Draft own cup")
-    page.tabs.setCurrentIndex(2)
+    activate_cups(page, 2)
     page.shown()
     ok("section and page navigation retain both drafts", game["editor"] is ge
        and ours["editor"] is oe and bool(ge.dirty_keys()) and bool(oe.dirty_keys()))
@@ -305,19 +318,21 @@ def run():
     ok("legacy dialog Cancel has no effects", project.recipe["leagues"][0]["cup_name"] == "Old cup")
     ok("table does not force page-wide minimum width", game["editor"].table.minimumWidth() == 0
        and ours["editor"].table.minimumWidth() == 0)
-    page.tabs.setCurrentIndex(1)
+    activate_cups(page, 1)
     page.resize(720, 650)
     qa.processEvents()
-    ok("narrow page contains the table and Apply controls", page.width() == 720
-       and ours["editor"].table.width() < page.width()
+    domestic = page.domestic_section["editor"]
+    ok("narrow page contains the selected editor and Apply controls", page.width() == 720
+       and domestic.right.width() < page.width()
        and ours["apply"].geometry().right() <= ours["apply"].parentWidget().width())
     ok("narrow tables keep readable name fields", all(ours["editor"].table.columnWidth(c) >= 160 for c in (2, 5, 8)))
+    old_width = domestic.right.width()
     page.resize(1400, 650)
     qa.processEvents()
-    ok("table expands with available page width", ours["editor"].table.width() > 1000)
+    ok("the competition detail expands with available page width", domestic.right.width() > old_width)
     page.resize(1000, 650)
     if os.environ.get("CUPS_SNAPSHOT"):
-        page.tabs.setCurrentIndex(1)
+        activate_cups(page, 1)
         qa.processEvents()
         page.grab().save(os.environ["CUPS_SNAPSHOT"])
     page.close()
@@ -356,7 +371,7 @@ def country_search():
 def table_interaction():
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QStyle, QStyleOptionButton
+    from PySide6.QtWidgets import QStyle, QStyleOptionButton, QVBoxLayout
 
     app = App()
     app.project.recipe = recipe()
@@ -365,7 +380,12 @@ def table_interaction():
     page.show()
     page.shown()
     for index, section in enumerate(page.sections):
-        page.tabs.setCurrentIndex(index)
+        activate_cups(page, index)
+        dialog = QDialog(page)
+        QVBoxLayout(dialog).addWidget(section["body"])
+        section["body"].show()
+        dialog.resize(1000, 600)
+        dialog.show()
         qa.processEvents()
         table = section["editor"].table
         league_cell = table.visualItemRect(table.item(0, 0))
@@ -399,6 +419,9 @@ def table_interaction():
         name.selectAll()
         QTest.keyClicks(name, "Edited cup")
         assert name.hasFocus() and name.text() == "Edited cup" and page.apply_button.isEnabled()
+        section["body"].hide()
+        section["body"].setParent(page)
+        dialog.close()
     ok("domestic cells keep their idle appearance while focused, and editors remain interactive", True)
     page.close()
 

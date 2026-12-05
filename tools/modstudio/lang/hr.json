@@ -1,5 +1,9 @@
 {
  "text": {
+  "Domestic": "Domaća",
+  "Flexible Knockout": "Fleksibilno ispadanje",
+  "Staggered Knockout": "Postupno uključivanje",
+  "Groups + Knockout": "Skupine + ispadanje",
   "Checked configuration: effective / standard places": "Provjerena konfiguracija: efektivna / standardna mjesta",
   "Last Build: effective / standard places. Current configuration has not been checked.": "Zadnji Build: efektivna / standardna mjesta. Trenutačna konfiguracija nije provjerena.",
   "Standard quotas. Current competition availability has not been checked.": "Standardne kvote. Trenutačna dostupnost natjecanja nije provjerena.",

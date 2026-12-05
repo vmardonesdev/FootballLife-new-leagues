@@ -1,5 +1,9 @@
 {
  "text": {
+  "Domestic": "Nacional",
+  "Flexible Knockout": "Mata-mata flexível",
+  "Staggered Knockout": "Mata-mata escalonado",
+  "Groups + Knockout": "Grupos + mata-mata",
   "Checked configuration: effective / standard places": "Configuração verificada: vagas efetivas / padrão",
   "Last Build: effective / standard places. Current configuration has not been checked.": "Último Build: vagas efetivas / padrão. A configuração atual ainda não foi verificada.",
   "Standard quotas. Current competition availability has not been checked.": "Cotas padrão. A disponibilidade atual das competições ainda não foi verificada.",

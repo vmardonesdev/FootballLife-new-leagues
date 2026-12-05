@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 from domestic_knockout import MAX_KINDS, MAX_ROUNDS, MAX_ROUND_TIES, TIES_PER_KIND
-from domestic_rules import draw_clubs, round_dates, round_rules, rule_flags
+from domestic_rules import draw_clubs, group_date_settings, round_dates, round_rules, rule_flags
 
 REST = 3
 
@@ -101,16 +101,25 @@ def cup_calendar(cup, season, clubs, *, manual=None, windows=None, preferred=Non
     bracket = groups["knockout"] if groups else cup["knockout"]
     rules = round_rules(cup.get("round_rules"), len(bracket["rounds"]))
     manual, windows, preferred = dict(manual or {}), windows or {}, preferred or {}
+
+    def manual_day(r, leg, native_day):
+        if native_day is None:
+            return
+        name = (cup["code"], r, leg)
+        day = season.offset(native_day)
+        if name in manual and manual[name] != day:
+            raise ValueError(f"{name}: conflicting manual dates")
+        manual[name] = day
+
     if "round_dates" in cup:
         for r, days in enumerate(round_dates(cup["round_dates"], rules)):
             for leg, native_day in enumerate(days or [], 1):
-                if native_day is None:
-                    continue
-                name = (cup["code"], r, leg)
-                day = season.offset(native_day)
-                if name in manual and manual[name] != day:
-                    raise ValueError(f"{name}: conflicting manual dates")
-                manual[name] = day
+                manual_day(r, leg, native_day)
+    if "group_dates" in cup:
+        if not groups:
+            raise ValueError("Group dates require a group stage")
+        for d, native_day in enumerate(group_date_settings(cup["group_dates"], groups["group_matchdays"])):
+            manual_day(d, 0, native_day)
     clubs = tuple(clubs)
     if (len(clubs) != len(set(clubs)) or len(clubs) != cup["participant_count"]
             or any(type(c) is not int or c < 1 for c in clubs)):

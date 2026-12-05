@@ -44,15 +44,35 @@ def round_dates(spec, rules):
     return spec
 
 
+def group_date_settings(spec, matchdays):
+    if (not isinstance(spec, list) or len(spec) != matchdays
+            or any(d is not None and (type(d) is not int or not 0 <= d < 365) for d in spec)):
+        raise ValueError("Supply one native day or null per group matchday in group_dates")
+    return spec
+
+
 def draw_settings(spec):
-    if not isinstance(spec, dict) or spec.keys() - {"method", "seed"}:
+    if not isinstance(spec, dict) or spec.keys() - {"method", "seed", "regions"}:
         raise ValueError("Invalid knockout draw settings")
     method, seed = spec.get("method"), spec.get("seed", 0)
     if method not in ("seeded", "shuffle", "regional") or type(seed) is not int:
         raise ValueError("Draw must be seeded, shuffle or regional with an integer seed")
     if method != "shuffle" and "seed" in spec:
         raise ValueError("A draw seed applies only to a shuffled draw")
-    return {"method": method, "seed": seed} if method == "shuffle" else {"method": method}
+    result = {"method": method, "seed": seed} if method == "shuffle" else {"method": method}
+    if "regions" in spec:
+        regions = spec["regions"]
+        if method != "regional" or not isinstance(regions, dict) or not regions:
+            raise ValueError("Club regions require a regional draw and a nonempty club ID map")
+        normalized = {}
+        for club, region in regions.items():
+            key = str(club)
+            if not (key.isascii() and key.isdigit() and len(key) <= 6 and 0 < int(key) < 1 << 18
+                    and isinstance(region, str) and region.strip()) or str(int(key)) in normalized:
+                raise ValueError("Club regions must have unique canonical club IDs and nonempty region names")
+            normalized[str(int(key))] = region.strip()
+        result["regions"] = normalized
+    return result
 
 
 def draw_clubs(clubs, entries, bracket, spec, regions=None):
@@ -74,7 +94,7 @@ def draw_clubs(clubs, entries, bracket, spec, regions=None):
     field = [i for i, stage in enumerate(entries) if stage == 1]
     by_region = {}
     for i in field:
-        region = (regions or {}).get(clubs[i])
+        region = (regions or {}).get(clubs[i]) if regions is not None else settings.get("regions", {}).get(str(clubs[i]))
         if not isinstance(region, str) or not region:
             raise ValueError("Regional draw requires a region for every opening entrant")
         by_region.setdefault(region, []).append(i)

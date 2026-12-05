@@ -70,6 +70,7 @@ class MatchRulesAndCalendar(unittest.TestCase):
         seeded = draw_clubs(clubs, entries, plan, {"method": "seeded"})
         self.assertEqual(seeded, clubs)
         draw = draw_clubs(clubs, entries, plan, {"method": "regional"}, regions)
+        self.assertEqual(draw_clubs(clubs, entries, plan, {"method": "regional", "regions": regions}), draw)
         self.assertEqual(set(draw), set(clubs))
         for a, b in plan["rounds"][0]["ties"]:
             self.assertEqual(regions[draw[a - 1]], regions[draw[b - 1]])

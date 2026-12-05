@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from test_cups_page import qa, recipe
+from test_cups_page import activate_cups, qa, recipe
 from test_continental_competitions import make_page, editor, select, NATIVE
 from modstudio import competition_catalog as C
 from modstudio import theme
@@ -123,11 +123,11 @@ def controls():
         ok("title / Discard / Apply / More share an unclipped header at %d px" % width, header(page))
     ok("empty per-section messages reserve no blank row", all(s["message"].isHidden() for s in page.all_sections))
     for index in range(3):
-        page.tabs.setCurrentIndex(index)
+        activate_cups(page, index)
         settle()
         ok("section %d starts with disabled header actions" % index,
            not page.apply_button.isEnabled() and not page.discard_button.isEnabled())
-        e = page.all_sections[index]["editor"]
+        e = (page.sections[index] if index < 2 else page.continental_section)["editor"]
         if index == 0:
             field = e.rows[0][2]
         elif index == 1:
@@ -137,13 +137,13 @@ def controls():
         field.setText("Draft section %d" % index)
         ok("section %d edits enable both shared actions" % index,
            page.apply_button.isEnabled() and page.discard_button.isEnabled())
-    page.tabs.setCurrentIndex(0)
+    activate_cups(page, 0)
     page.discard_button.click()
     settle()
     ok("header Discard affects only the active domestic section",
        not page.apply_button.isEnabled() and page.sections[1]["editor"].dirty_keys()
        and editor(page).dirty_keys())
-    page.tabs.setCurrentIndex(1)
+    activate_cups(page, 1)
     page.apply_button.click()
     settle()
     ok("header Apply writes the active section and keeps another section's draft",
@@ -152,7 +152,7 @@ def controls():
     p.undo()
     settle()
     ok("Undo restores cup data after header Apply", p.recipe["leagues"][0]["cup_name"] == "Old cup")
-    page.tabs.setCurrentIndex(2)
+    activate_cups(page, 2)
     ok("returning to a dirty section restores shared enabled state", page.apply_button.isEnabled())
     page.discard_button.click()
     settle()
@@ -179,7 +179,7 @@ def spacing():
     for width in (720, 1080, 1400):
         page.resize(width, 650)
         for index in range(3):
-            page.tabs.setCurrentIndex(index)
+            activate_cups(page, index)
             settle()
             continental_layout.setContentsMargins(0, 0, 0, 0)
             settle()
@@ -287,12 +287,13 @@ def scrolling():
     ok("normal competition set becomes compact again", e.list.height() == e.list.content_height()
        and e.list.verticalScrollBar().maximum() == 0)
     for i in (0, 1):
-        page.tabs.setCurrentIndex(i)
+        activate_cups(page, i)
         settle()
         table = page.sections[i]["editor"].table
-        ok("domestic section %d keeps readable table and scroll access" % i,
-           table.height() >= table.minimumHeight() and table.horizontalScrollBarPolicy() == Qt.ScrollBarAsNeeded)
-    page.tabs.setCurrentIndex(2)
+        workspace = page.domestic_section["editor"]
+        ok("domestic section %d keeps readable editor and legacy table scroll access" % i,
+           workspace.right.width() > 0 and table.horizontalScrollBarPolicy() == Qt.ScrollBarAsNeeded)
+    activate_cups(page, 2)
     settle()
     ok("returning from a taller domestic table removes the outer scrollbar again", outer.verticalScrollBar().maximum() == 0)
     outer.close()
@@ -320,7 +321,7 @@ def window_layout():
                 window.show()
                 window.open_page("Cups")
                 page = window.page("Cups")
-                page.tabs.setCurrentIndex(2)
+                activate_cups(page, 2)
                 select(page, "game:libertadores")
                 for width, height in ((1400, 900), (1366, 768), (1080, 640)):
                     window.resize(width, height)

@@ -3291,7 +3291,8 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
         if code.upper() in seen_codes:
             raise BuildError("Advanced domestic cup %s is listed twice" % code)
         seen_codes.add(code.upper())
-        identity_fields = set(request) - {"divisions", "format", "group_stage", "round_rules", "round_dates", "draw"}
+        identity_fields = set(request) - {"divisions", "format", "group_stage", "round_rules", "round_dates",
+                                          "group_dates", "draw"}
         fmt = request.get("format")
         if "format" in request and (fmt not in ("knockout", "groups_knockout") or "divisions" not in request):
             raise BuildError("%s: advanced cup format must be knockout or groups_knockout with selected divisions" % code)
@@ -3300,6 +3301,8 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
         if (("round_rules" in request or "round_dates" in request) and fmt not in ("knockout", "groups_knockout")) or (
                 "draw" in request and fmt != "knockout"):
             raise BuildError("%s: round rules and dates require a knockout phase and draws require knockout format" % code)
+        if "group_dates" in request and fmt != "groups_knockout":
+            raise BuildError("%s: group dates require a group stage" % code)
 
         if "original" in request:
             if identity_fields != {"kind", "code", "original"}:
@@ -3325,17 +3328,21 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
             seen_regs.add(reg)
         else:
             name = request.get("name")
-            if (identity_fields != {"kind", "code", "name"} or not isinstance(name, str) or not name.strip()
+            logo = request.get("logo")
+            if (identity_fields - {"logo"} != {"kind", "code", "name"} or not isinstance(name, str) or not name.strip()
+                    or ("logo" in request and (not isinstance(logo, str) or not logo.strip()))
                     or not re.fullmatch(r"FL_ADV_[A-Z0-9_]{1,20}", code)):
                 raise BuildError("A new advanced domestic cup needs a name and an FL_ADV_ competition code")
             if code in stock_codes:
                 raise BuildError("Advanced domestic cup %s uses an existing competition code" % code)
             planned.append({"ownership": "advanced-generated", "kind": kind, "code": code, "name": name.strip()})
+            if logo:
+                planned[-1]["logo"] = logo
         if "format" in request:
             planned[-1]["format"] = request["format"]
         if fmt == "groups_knockout":
             planned[-1]["group_stage"] = request["group_stage"]
-        for option in ("round_rules", "round_dates", "draw"):
+        for option in ("round_rules", "round_dates", "group_dates", "draw"):
             if option in request:
                 planned[-1][option] = request[option]
     return planned
@@ -3409,14 +3416,19 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
             if "draw" in cup:
                 from domestic_rules import draw_settings
                 cup["draw"] = draw_settings(cup["draw"])
+            if "group_dates" in cup:
+                from domestic_rules import group_date_settings
+                cup["group_dates"] = group_date_settings(cup["group_dates"], cup["groups_plan"]["group_matchdays"])
         except ValueError as exc:
             raise BuildError("%s: %s" % (cup["code"], exc)) from exc
 
 
-def require_advanced_domestic_cup_runtime(requests):
+def require_advanced_domestic_cup_runtime(requests, *, fl27=None):
     if not isinstance(requests, list):
         raise BuildError("Advanced domestic cups must be a list")
     if requests:
+        if fl27 is False:
+            raise BuildError("Advanced domestic cups are for FL27 only. Use the original or legacy cups in FL26.")
         raise BuildError("Advanced domestic cups are available for planning only. "
                          "Remove the opt-in to build with the existing domestic cups.")
 
@@ -4111,6 +4123,8 @@ def group_world_lines(pl):
 def plan(recipe, base, prev=None, *, player_check=None):
     """the plan of `recipe`; `prev` is the plan of the world's last Build, whose ids the
     leagues built then keep (prev_pins)"""
+    if recipe.get("advanced_domestic_cups"):
+        fl27_only(recipe.get("world") or "World", "Advanced domestic cups")
     check_newlife_runtime(recipe, base)
     if "concacaf" in recipe:
         try:
@@ -8269,8 +8283,9 @@ def check_newlife_runtime(recipe, base):
 def build(pl, base, game, replace=False, log=print, before_full=None, on_ledger=None, keep_old=None,
           before_swap=None):
     settings = pl.get("settings") or {}
-    require_advanced_domestic_cup_runtime(pl.get("advanced_domestic_cups", []))
-    require_advanced_domestic_cup_runtime(settings.get("advanced_domestic_cups", []))
+    for config in (pl, settings):
+        advanced = config.get("advanced_domestic_cups", [])
+        require_advanced_domestic_cup_runtime(advanced, fl27=is_fl27(game) if advanced and game else None)
     runtime_recipe = {k: v for k, v in settings.items() if k in ("newlife_safety", "newlife_requirements", "newlife_game")}
     runtime_recipe.update({k: pl.get(k) for k in ("leagues", "others", "players")})
     check_newlife_runtime(runtime_recipe, base)

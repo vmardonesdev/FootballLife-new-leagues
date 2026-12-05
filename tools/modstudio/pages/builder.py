@@ -6459,7 +6459,7 @@ class NewLeagues(BuilderPage):
         cups = self.app.page("Cups")
         if cups.continental_section["editor"] is None:
             cups.shown()
-        cups.tabs.setCurrentIndex(2)
+        cups.tabs.setCurrentWidget(cups.continental_section["body"])
         editor = cups.continental_section["editor"]
         editor.confederation.setCurrentIndex(editor.confederation.findData(conf))
         editor.tabs.setCurrentIndex(1)
@@ -6507,11 +6507,11 @@ class NewLeagues(BuilderPage):
 
     def game_cups(self):
         self.app.open_page("Cups")
-        self.app.page("Cups").tabs.setCurrentIndex(0)
+        self.app.page("Cups").show_domestic("game")
 
     def our_cups(self):
         self.app.open_page("Cups")
-        self.app.page("Cups").tabs.setCurrentIndex(1)
+        self.app.page("Cups").show_domestic("ours")
 
     def move(self, d):
         i = self.selected()

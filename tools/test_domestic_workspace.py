@@ -1,0 +1,215 @@
+"""Offline Domestic UI, using real planner functions and disposable metadata."""
+
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import tempfile
+from contextlib import ExitStack
+from unittest.mock import patch
+
+from PySide6.QtWidgets import QLineEdit
+
+from test_cups_page import App, B, Cups, activate_cups, ok, qa, recipe
+from test_advanced_domestic_cups import competition, regulation
+from modstudio.pages import domestic as D
+
+
+TOP = D.Division(("original", 67), "Liga de Primera", "Chile", 4, "calendar")
+LOWER = D.Division(("added", "Primera B"), "Primera B", "Chile", 4, "calendar")
+ORIGINAL = D.Competition(("original", 56), "Copa Chile", "Chile", 4, 56, 68, "CHILE_D1_CUP", True)
+SUPER = D.Competition(("original", 80), "Supercopa", "Chile", 4, 80, 93, "CHILE_SUPER_CUP")
+GAME = [(67, 55, "Liga de Primera", list(range(1, 17)))]
+REGS = {67: regulation(55, 67, "Liga de Primera", 16, league=True), 68: regulation(56, 68, "Copa Chile", 32)}
+COMPS = competition(55, "CHILE_D1_LEAGUE") + competition(56, "CHILE_D1_CUP")
+REGIONS = {55: 18, 56: 18}
+
+
+def preview(draft, base):
+    cups = B.B.plan_advanced_domestic_cups(draft, COMPS, REGS, REGIONS)
+    B.B.plan_domestic_participants(cups, draft, base, [dict(name="Primera B", rid=370, cid=305, region=18, clubs=12)],
+                                   REGS, REGIONS)
+    return {c["code"]: c for c in cups}
+
+
+def controls(fl27):
+    app = App()
+    app.project.path = None
+    app.project.recipe = recipe()
+    app.project.confeds["Chile"] = 4
+    app.project._forget()
+    page = app.cups = Cups(app)
+    page.resize(1120, 680)
+    page.show()
+    page.shown()
+    qa.processEvents()
+    return app, page, page.domestic_section["editor"]
+
+
+def complete(editor, queued):
+    editor._timer.stop()
+    editor.check_plan()
+    fn, done = queued.pop(0)
+    done(fn(None))
+
+
+def run():
+    queued = []
+    with ExitStack() as stack:
+        for obj, name, kwargs in (
+            (D, "domestic_catalog", {"return_value": ([TOP, LOWER], [ORIGINAL, SUPER], {67: "Chile"})}),
+            (D, "competition_preview", {"side_effect": preview}),
+            (D, "run_job", {"side_effect": lambda fn, done, failed: queued.append((fn, done))}),
+            (B.B, "game_leagues", {"return_value": GAME}),
+            (B.B, "game_tops", {"return_value": [(67, "Liga de Primera", True)]}),
+        ):
+            stack.enter_context(patch.object(obj, name, **kwargs))
+        platform = stack.enter_context(patch.object(D, "is_27", return_value=True))
+        app, page, editor = controls(True)
+        section = page.domestic_section
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        ok("search contains one Domestic competition tree and a resizable detail splitter",
+           editor.splitter.count() == 2 and editor.items[ORIGINAL.key].parent().text(0) == "Chile")
+        editor.search.setText("Supercopa")
+        ok("search filters across both legacy and original competition leaves",
+           editor.items[ORIGINAL.key].isHidden() and not editor.items[SUPER.key].isHidden())
+        editor.search.clear()
+        editor.tree.setCurrentItem(editor.items[SUPER.key])
+        ok("Super Cup identity is visible with advanced management disabled", not editor.opt_in.isEnabled())
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        editor.opt_in.setChecked(True)
+        ok("original can be opted in without being deletable or changing its identity",
+           not editor.remove.isEnabled() and editor.requests[ORIGINAL.code]["original"] == {"cid": 56, "reg": 68})
+        ok("approved internal tabs present", [editor.tabs.tabText(i) for i in range(editor.tabs.count())] ==
+           ["General", "Format", "Participants", "Structure", "Rules", "Draw", "Calendar"])
+        ok("ordinary draft editing has not called the planner synchronously", not queued and not editor._plans)
+        complete(editor, queued)
+        ok("summary reflects real planner field, rounds and matches", "16 participants" in editor.summary.text()
+           and "4 knockout rounds" in editor.summary.text() and "15 fixtures" in editor.summary.text())
+        editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("regional"))
+        complete(editor, queued)
+        ok("regional setup requires club-region evidence", "Load a club-region map" in editor.summary.text())
+        with tempfile.TemporaryDirectory(prefix="domestic-regions-") as folder:
+            path = Path(folder, "regions.json")
+            path.write_text(json.dumps({str(i): "North" if i <= 8 else "South" for i in range(1, 17)}), encoding="utf-8")
+            with patch.object(D, "pick_file", return_value=str(path)):
+                editor.load_regions.click()
+        complete(editor, queued)
+        ok("imported regions are stored with the draw and checked against opening entrants",
+           len(editor.requests[ORIGINAL.code]["draw"]["regions"]) == 16 and "15 fixtures" in editor.summary.text())
+
+        editor.mode.setCurrentIndex(editor.mode.findData("groups"))
+        editor.tabs.setCurrentIndex(3)
+        complete(editor, queued)
+        ok("groups expose configuration, omit staggered entry and reuse planned counts",
+           "31 fixtures" in editor.summary.text() and not editor.entry_rows.isVisible())
+        editor.group_boxes["size"].setValue(5)
+        complete(editor, queued)
+        ok("infeasible group configuration exposes a planner diagnostic", "every selected club" in editor.summary.text())
+        before = deepcopy(app.project.recipe)
+        page.apply_section(section)
+        ok("Apply retains invalid drafts atomically", app.project.recipe == before and bool(editor.dirty_keys()))
+        editor.group_boxes["size"].setValue(4)
+        editor.check_plan()
+        old_work, old_done = queued.pop(0)
+        editor.group_boxes["legs"].setValue(2)
+        old_done(old_work(None))
+        ok("late worker results are discarded after an edit", not editor._plans)
+        complete(editor, queued)
+        ok("double round robin refreshes planned match and date totals", "55 fixtures" in editor.summary.text())
+        editor.group_date_rows.cellWidget(0, 1).setValue(30)
+        complete(editor, queued)
+        ok("manual group dates use the same calendar plan and overview", "Manual dates" in editor.summary.text()
+           and editor.requests[ORIGINAL.code]["group_dates"] == [30, None, None, None, None, None])
+        if target := os.environ.get("DOMESTIC_SNAPSHOT"):
+            editor.tabs.setCurrentIndex(3)
+            qa.processEvents()
+            assert page.grab().save(target)
+
+        editor.create_competition("Chile", "league", "Fixture League Cup")
+        added = editor._active.code
+        ok("new cups have stable generated identities and are removable", editor.remove.isEnabled()
+           and added.startswith("FL_ADV_") and added != ORIGINAL.code)
+        lower = next(item for item in editor.division_controls if item[0] == LOWER)
+        lower[1].setChecked(True)
+        lower[2].setValue(6)
+        editor.mode.setCurrentIndex(editor.mode.findData("staggered"))
+        editor.entry_rows.cellWidget(1, 1).setValue(2)
+        complete(editor, queued)
+        ok("division Top N and entry rounds resolve through the planner", "22 participants" in editor.summary.text()
+           and editor.requests[added]["divisions"][1] == {"added": "Primera B", "top": 6, "entry_round": 2})
+        editor.draw_choice.setCurrentIndex(editor.draw_choice.findData("shuffle"))
+        editor.seed.setValue(42)
+        legs, venue, _extra, _pens, first, second = editor.round_controls[0]
+        legs.setValue(2)
+        venue.setCurrentIndex(venue.findData("neutral"))
+        first.setValue(8)
+        second.setValue(10)
+        complete(editor, queued)
+        ok("rules, draw and manual dates reach planner validation", "preceding rounds or legs" in editor.summary.text()
+           and editor.requests[added]["draw"]["seed"] == 42)
+        editor.round_controls[0][5].setValue(11)
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        ok("switching competition and tabs preserves drafts", editor.requests[ORIGINAL.code]["group_stage"]["legs"] == 2
+           and added in editor.requests)
+        complete(editor, queued)
+        page.apply_section(section)
+        qa.processEvents()
+        applied = deepcopy(app.project.recipe)
+        ok("Apply preserves legacy cup fields and commits both advanced drafts as one Undo",
+           len(applied["advanced_domestic_cups"]) == 2 and applied["game_cups"] == before["game_cups"]
+           and app.project.undo() and "advanced_domestic_cups" not in app.project.recipe)
+        qa.processEvents()
+        ok("Redo restores both advanced cups", app.project.redo() and app.project.recipe == applied)
+        qa.processEvents()
+        editor = section["editor"]
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        editor.set_identity("name", "Copa Chile Revised")
+        editor.opt_in.setChecked(False)
+        editor.tree.setCurrentItem(editor.items[("advanced", added)])
+        with patch.object(D, "ask", return_value=True):
+            editor.remove.click()
+        page.apply_section(section)
+        qa.processEvents()
+        ok("restore and remove clear only the advanced configurations", "advanced_domestic_cups" not in app.project.recipe
+           and app.project.recipe["game_cups"] == before["game_cups"]
+           and app.project.recipe["edits"]["competitions"]["56"] == {"name": "Copa Chile Revised"})
+        page.close()
+
+        platform.return_value = False
+        app, page, editor = controls(False)
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        ok("FL26 displays compatibility guidance and disables new advanced edits", not editor.add.isEnabled()
+           and not editor.opt_in.isEnabled() and "require FL27" in editor.summary.text())
+        activate_cups(page, 1)
+        field = editor.right.findChild(QLineEdit)
+        field.setText("Edited legacy cup")
+        ok("legacy competition remains editable in the Domestic detail on FL26", page.apply_button.isEnabled())
+        page.close()
+
+
+def build_gate():
+    advanced = {"advanced_domestic_cups": [{"kind": "league", "name": "Test", "code": "FL_ADV_TEST"}]}
+    with patch.object(B.B, "FL27", False):
+        try:
+            B.B.plan(advanced, None)
+        except B.B.BuildError as exc:
+            ok("FL26 imported advanced recipe cannot plan", "FL 2027 only" in str(exc))
+        else:
+            raise AssertionError("advanced FL26 plan escaped its gate")
+    with tempfile.TemporaryDirectory(prefix="domestic-platform-") as fake:
+        # No executable is launched. The Build guard precedes file access.
+        for fl27 in (False, True):
+            with patch.object(B.B, "is_fl27", return_value=fl27):
+                try:
+                    B.B.build(advanced, None, fake)
+                except B.B.BuildError as exc:
+                    ok("edition-aware Build gate", ("planning only" if fl27 else "FL27 only") in str(exc))
+                else:
+                    raise AssertionError("advanced Build escaped its gate")
+
+
+if __name__ == "__main__":
+    run()
+    build_gate()
+    print("Domestic workspace checks passed")
