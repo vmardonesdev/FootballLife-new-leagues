@@ -145,6 +145,7 @@ typedef char (*group_fn)(void* ctx);
 typedef uint64_t (*date_fn)(uint64_t reg, void* vec);
 
 static uint64_t       g_base = 0;
+static int            g_domestic_declared;
 #include "fl26layout.h"   /* block offsets read from the code fl26caps patched */
 unsigned char*        g_tramp_gen = 0;
 unsigned char*        g_tramp_date = 0;
@@ -5712,6 +5713,7 @@ static int ccup_register(const uint16_t* v, int n, const car_config* car)
 
 __declspec(dllexport) int fl26_swiss_ccup(const uint16_t* v, int n)
 {
+  if (g_domestic_declared) return -1;
   return ccup_register(v,n,0);
 }
 
@@ -5721,7 +5723,7 @@ __declspec(dllexport) int fl26_swiss_ccup_caribbean(const uint16_t* v, int words
                                                    const uint16_t* contract, int length)
 {
   car_config car;
-  if (!g_cq_hooks || !car_parse(&car,contract,length) || !v ||
+  if (g_domestic_declared || !g_cq_hooks || !car_parse(&car,contract,length) || !v ||
       n<1 || n>MAX_CCUP || words<4) return -1;
   int pos=0, matched=0;
   for (int i=0;i<n;i++) {
@@ -10480,6 +10482,7 @@ static kcup_t g_kc;
 
 __declspec(dllexport) int fl26_swiss_kcup(const uint16_t* v, int n)
 {
+  if (g_domestic_declared) return 0;
   /* reg, top, size, sf2, nlow, low..., fill x8, day x8 */
   memset(&g_kc, 0, sizeof g_kc);
   if (!v || n < 5) return 0;
@@ -21920,8 +21923,43 @@ static void sider_site_scan(uint64_t exe_base)
   logf("fl26swiss: sider sites -- %d found", hits);
 }
 
+/* A process-bound declaration, never an execution switch. Keep it outside career and
+   season state. A fresh process is required to switch worlds after a declaration. */
+#define DOMESTIC_ID_LIMIT 1024
+#define DOMESTIC_STAGED_ONLY 93
+static uint16_t g_domestic_owners[DOMESTIC_ID_LIMIT][2];   /* by regulation: cid, suppress stock */
+static int g_domestic_count;
+
+__declspec(dllexport) int fl26_swiss_domestic_owners(const uint16_t* v, int words)
+{
+  if (g_base) return -1;                 /* legacy install has already started */
+  g_domestic_declared = 1;              /* even an invalid declaration must fail closed */
+  if (!v || words < 2 || v[0] != 1 || !v[1] || v[1] >= DOMESTIC_ID_LIMIT
+      || words != 2 + 3 * v[1]) return -1;
+  uint16_t pending[DOMESTIC_ID_LIMIT][2] = {{0}};
+  uint8_t used[DOMESTIC_ID_LIMIT] = {0};
+  for (int i = 0; i < v[1]; i++) {
+    uint16_t cid = v[2 + 3 * i], reg = v[3 + 3 * i], suppress = v[4 + 3 * i];
+    if (!cid || cid >= DOMESTIC_ID_LIMIT || !reg || reg >= DOMESTIC_ID_LIMIT || suppress > 1
+        || used[cid] || pending[reg][0] || (g_kc.on && reg == g_kc.reg)) return -1;
+    for (int j = 0; j < g_nccup; j++)
+      if (reg == g_ccup[j].reg || reg == g_ccup[j].ko) return -1;
+    pending[reg][0] = cid;
+    pending[reg][1] = suppress;
+    used[cid] = 1;
+  }
+  if (g_domestic_count)
+    return memcmp(g_domestic_owners, pending, sizeof pending) == 0 ? g_domestic_count : -1;
+  memcpy(g_domestic_owners, pending, sizeof pending);
+  return g_domestic_count = v[1];
+}
+
 __declspec(dllexport) int fl26_swiss_install(uint64_t exe_base, const uint16_t* regs, int nregs)
 {
+  if (g_domestic_declared) {
+    logf("fl26swiss: advanced domestic cup execution and stock suppression are unavailable");
+    return DOMESTIC_STAGED_ONLY;
+  }
   if (!regs || nregs < 1 || nregs > MAX_REGS) return 9;
   g_base = exe_base;
   /* FL27: set_clubs starts with SmokePatch's jmp -- their league phase for the Champions and

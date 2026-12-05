@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import leaguebuilder as B
+import fl26world as W
 import idledger
 import mkleague as M
 
@@ -142,6 +143,11 @@ class DomesticCupIdentity(unittest.TestCase):
             self.assertEqual(owners[68], {"cid": 56, "code": "CHILE_D1_CUP", "suppress_stock": True})
             self.assertEqual(len(owners), 3)
             self.assertTrue(all(not owners[pair["reg"]]["suppress_stock"] for pair in ids.values()))
+            world = Path(tmp) / "fl26world.txt"
+            W.write_world(world, "OwnershipFixture", [], uefa=plan["game_europe"], domestic_owners=owners)
+            text = world.read_text(encoding="utf-8")
+            self.assertIn("domestic_owner 1 3 56:68:1,", text)
+            self.assertIn("uefa 68 0 3 67", text)
             self.assertTrue(all(pair["cid"] not in (130, 131) and pair["reg"] not in (255, 256, 257)
                                 for pair in ids.values()))
             self.assertEqual(bytes(result[0][:len(source[0])]), source[0])
