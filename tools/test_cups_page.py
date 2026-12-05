@@ -425,6 +425,17 @@ def build_draft_transaction():
         ok("valid Build drafts are committed together in one Undo step",
            page.apply_build_drafts([(section, "Continental")], page)
            and app.project.recipe["ccup_names"] == {"6": "Draft name"} and touch.call_count == 1)
+    app.project.recipe["advanced_domestic_cups"] = [{"kind": "league", "code": "FL_ADV_TEST", "name": "Test"}]
+    before = copy.deepcopy(app.project.recipe)
+    def apply_second(recipe):
+        recipe["ccup_names"] = {"6": "Second draft"}
+        return True
+    editor = section["editor"] = SimpleNamespace(apply=apply_second)
+    with patch("modstudio.pages.cups.error") as report, patch.object(app.project, "touch") as touch:
+        ok("planning-only advanced cups block Build without applying unrelated drafts",
+           not page.apply_build_drafts([(section, "Continental")], page)
+           and "planning only" in report.call_args.args[-1]
+           and before == app.project.recipe and section["editor"] is editor and not touch.called)
     page.close()
 
 

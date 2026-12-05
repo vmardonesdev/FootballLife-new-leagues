@@ -1828,7 +1828,8 @@ RECIPE_SETTINGS = ("game_europe", "uefa_seed", "uefa_rank", "uefa_off", "uefa_su
                    "id_not_lineages", "id_ledger",   # id_ledger: absolute (idledger.absolute_ledger), review 3
                    "id_tables",       # the zip of the version shared last, for its rows (rowkeep.prev_rows)
                    "notice",          # the author's words for whoever installs the world's zip (export: NOTICE.txt)
-                   "club_world_cup")   # International > Club World Cup of 32 (cwc_config)
+                   "club_world_cup",   # International > Club World Cup of 32 (cwc_config)
+                   "advanced_domestic_cups")
 
 
 # ---- the Club World Cup of 32 (Leagues > More > Club World Cup) ----
@@ -3259,6 +3260,73 @@ def home_cup(regrow, region_of_cid, region):
     return cups[0] if cups else None
 
 
+def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
+    """Resolve opted-in identities without allocating IDs or changing stock ownership."""
+    requests = recipe.get("advanced_domestic_cups", [])
+    if not isinstance(requests, list):
+        raise BuildError("Advanced domestic cups must be a list")
+    if not requests:
+        return []
+
+    codes = {M.comp_cid(comp, offset): M.code_of(comp[offset:offset + M.COMP])
+             for offset in range(0, len(comp), M.COMP)}
+    stock_codes = {code.upper() for code in codes.values()}
+    league_regions = {region_of_cid[M.reg_cid(row)] for row in regrow.values()
+                      if row[M.R_TYPE] in (4, fl26world.SPLIT_TOTAL) and M.get_tier(row) == 1
+                      and M.reg_cid(row) in region_of_cid}
+    seen_codes, seen_cids, seen_regs = set(), set(), set()
+    planned = []
+    for request in requests:
+        if not isinstance(request, dict) or request.get("kind") not in ("national", "league"):
+            raise BuildError("Advanced domestic cups must identify a National or League Cup")
+        kind, code = request["kind"], request.get("code")
+        if not isinstance(code, str) or not code:
+            raise BuildError("An advanced domestic cup needs a competition code")
+        if code.upper() in seen_codes:
+            raise BuildError("Advanced domestic cup %s is listed twice" % code)
+        seen_codes.add(code.upper())
+
+        if "original" in request:
+            if set(request) != {"kind", "code", "original"}:
+                raise BuildError("Advanced domestic cup %s must retain the original name and code" % code)
+            target = request["original"]
+            if (not isinstance(target, dict) or set(target) != {"cid", "reg"}
+                    or any(type(target[key]) is not int or target[key] < 1 for key in ("cid", "reg"))):
+                raise BuildError("Advanced domestic cup %s needs the original competition and regulation IDs" % code)
+            cid, reg = target["cid"], target["reg"]
+            if cid in seen_cids or reg in seen_regs:
+                raise BuildError("Advanced domestic cup %s shares an original competition or regulation" % code)
+            row, region = regrow.get(reg), region_of_cid.get(cid)
+            if row is None or M.reg_cid(row) != cid or codes.get(cid) != code:
+                raise BuildError("Advanced domestic cup %s no longer matches the original tables" % code)
+            # Only a shipped National Cup can currently be identified by the stock planner.
+            if (kind != "national" or region not in league_regions or not code.endswith("_CUP")
+                    or home_cup(regrow, region_of_cid, region) != reg):
+                raise BuildError("Advanced domestic cup %s is not a supported original National Cup" % code)
+            name = text(row[M.R_NAME:M.R_NAME + M.NAME_SLOT])
+            planned.append({"ownership": "customized-original", "kind": kind, "code": code,
+                            "name": name, "cid": cid, "reg": reg})
+            seen_cids.add(cid)
+            seen_regs.add(reg)
+        else:
+            name = request.get("name")
+            if (set(request) != {"kind", "code", "name"} or not isinstance(name, str) or not name.strip()
+                    or not re.fullmatch(r"FL_ADV_[A-Z0-9_]{1,20}", code)):
+                raise BuildError("A new advanced domestic cup needs a name and an FL_ADV_ competition code")
+            if code in stock_codes:
+                raise BuildError("Advanced domestic cup %s uses an existing competition code" % code)
+            planned.append({"ownership": "advanced-generated", "kind": kind, "code": code, "name": name.strip()})
+    return planned
+
+
+def require_advanced_domestic_cup_runtime(requests):
+    if not isinstance(requests, list):
+        raise BuildError("Advanced domestic cups must be a list")
+    if requests:
+        raise BuildError("Advanced domestic cups are available for planning only. "
+                         "Remove the opt-in to build with the existing domestic cups.")
+
+
 def entries_of(base, cid):
     """how many clubs the shipped tables enter in competition cid (CompetitionEntry.bin): the
     clubs a league plays with, which its regulation's count need not say (Bundesliga: 20 v 18)"""
@@ -3980,6 +4048,7 @@ def plan(recipe, base, prev=None, *, player_check=None):
               for i in range(len(regs) // M.REG)}
     region_of_cid = {M.comp_cid(comp, i * M.COMP): M.dec_region(comp[i * M.COMP + M.REGION_OFF])
                      for i in range(len(comp) // M.COMP)}
+    advanced_cups = plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid)
     used_cid = set(region_of_cid)
     used_region = set(region_of_cid.values())
 
@@ -4872,6 +4941,7 @@ def plan(recipe, base, prev=None, *, player_check=None):
             # spent id (free_comp_ids, SPENT)
             "prev_club_keys": club_tids(prev), "id_spent": {"rids": sorted(spent_r), "cids": sorted(spent_c)},
             "ccups": cups, "ccup_notes": notes, "home_cups": home, "game_supers": gsupers,
+            **({"advanced_domestic_cups": advanced_cups} if advanced_cups else {}),
             "gsets": gsets,
             "europe_first": europe_first(recipe, by_name),
             "game_seasons": august_countries(recipe),
@@ -7554,6 +7624,8 @@ def describe(pl, base=None, game=None):
         for a in pl.get("conmebol_associations") or []:
             sam_names[a["source"]] = "%s (association)" % a["name"]
         lines += samerica_lines(own, sam_names, pl.get("ccups") or [])
+    for cup in pl.get("advanced_domestic_cups") or []:
+        lines.append("  %s (%s): advanced domestic cup, planning only" % (cup["name"], cup["code"]))
     for cup in pl.get("home_cups") or []:
         what = {"league": "league cup", "playoff": "playoff, filled on day %d" % cup["opts"]["fill"],
                 "super": "super cup in late July",
@@ -8095,6 +8167,8 @@ def check_newlife_runtime(recipe, base):
 def build(pl, base, game, replace=False, log=print, before_full=None, on_ledger=None, keep_old=None,
           before_swap=None):
     settings = pl.get("settings") or {}
+    require_advanced_domestic_cup_runtime(pl.get("advanced_domestic_cups", []))
+    require_advanced_domestic_cup_runtime(settings.get("advanced_domestic_cups", []))
     runtime_recipe = {k: v for k, v in settings.items() if k in ("newlife_safety", "newlife_requirements", "newlife_game")}
     runtime_recipe.update({k: pl.get(k) for k in ("leagues", "others", "players")})
     check_newlife_runtime(runtime_recipe, base)

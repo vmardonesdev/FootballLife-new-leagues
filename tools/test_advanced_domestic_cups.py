@@ -1,0 +1,121 @@
+"""Offline identity and safety checks using small in-memory competition tables."""
+
+from copy import deepcopy
+import unittest
+from unittest.mock import patch
+
+import leaguebuilder as B
+import mkleague as M
+
+
+def competition(cid, code):
+    row = bytearray(M.COMP)
+    M.set_comp_cid(row, cid)
+    M.put(row, M.CODE_OFF, code, M.COMP - M.CODE_OFF)
+    return bytes(row)
+
+
+def regulation(cid, rid, name, teams, *, league=False):
+    row = bytearray(M.REG)
+    M.set_reg_cid(row, cid)
+    row[M.R_ID:M.R_ID + 2] = rid.to_bytes(2, "little")
+    row[M.R_TYPE] = 4 if league else 3
+    row[M.R_TEAMS] = teams
+    M.put_names(row, 0, name)
+    if league:
+        M.set_tier(row, 1)
+    return bytes(row)
+
+
+class DomesticCupIdentity(unittest.TestCase):
+    def setUp(self):
+        self.comps = b"".join(competition(cid, code) for cid, code in (
+            (55, "CHILE_D1_LEAGUE"), (56, "CHILE_D1_CUP"),
+            (57, "CHILE_SUPER_CUP"), (59, "ARGENTINA_D1_LEAGUE"),
+            (60, "ARGENTINA_D1_CUP"), (61, "FL_ADV_TAKEN")))
+        self.regs = {
+            67: regulation(55, 67, "Liga de Primera", 18, league=True),
+            68: regulation(56, 68, "Copa Chile", 32),
+            69: regulation(57, 69, "Supercopa", 2),
+            70: regulation(59, 70, "Liga Profesional", 20, league=True),
+            71: regulation(60, 71, "Copa Argentina", 32),
+            80: regulation(61, 80, "Already used", 32),
+        }
+        self.regions = {55: 18, 56: 18, 57: 18, 59: 17, 60: 17, 61: 17}
+        self.original = {"kind": "national", "code": "CHILE_D1_CUP", "original": {"cid": 56, "reg": 68}}
+        self.new = {"kind": "league", "code": "FL_ADV_TEST", "name": "New League Cup"}
+
+    def resolve(self, *requests):
+        return B.plan_advanced_domestic_cups(
+            {"advanced_domestic_cups": list(requests)}, self.comps, self.regs, self.regions)
+
+    def test_original_and_new_identity_without_stock_mutation(self):
+        before = self.comps, deepcopy(self.regs), dict(self.regions)
+        self.assertEqual(self.resolve(self.original, self.new), [
+            {"ownership": "customized-original", "kind": "national", "code": "CHILE_D1_CUP",
+             "cid": 56, "reg": 68, "name": "Copa Chile"},
+            {"ownership": "advanced-generated", "kind": "league", "code": "FL_ADV_TEST",
+             "name": "New League Cup"},
+        ])
+        self.assertEqual((self.comps, self.regs, self.regions), before)
+        self.assertEqual(B.home_cup(self.regs, self.regions, 18), 68)
+        self.assertEqual(B.home_cup(self.regs, self.regions, 17), 71)
+        self.assertEqual(self.resolve(dict(self.new, kind="national"))[0]["kind"], "national")
+
+    def test_legacy_paths_need_no_opt_in(self):
+        legacy = {"game_cups": [{"league": 67, "league_cup": True}],
+                  "game_europe": {"67": [[0, 3]]}}
+        before = deepcopy(legacy)
+        self.assertEqual(B.plan_advanced_domestic_cups(legacy, None, None, None), [])
+        self.assertEqual(legacy, before)
+        self.assertEqual(self.resolve(), [])
+        B.require_advanced_domestic_cup_runtime([])
+
+    def test_recipe_round_trip_keeps_the_opt_in(self):
+        settings = {"advanced_domestic_cups": [self.original, self.new],
+                    "game_europe": {"67": [[0, 3]]}}
+        plan = {"world": "DomesticFixture", "settings": settings,
+                "advanced_domestic_cups": self.resolve(self.original, self.new)}
+        with patch("mkflags.table"):
+            recipe = B.recipe_from_plan(plan, None)
+        for key, value in settings.items():
+            self.assertEqual(recipe[key], value)
+            self.assertIsNot(recipe[key], value)
+
+    def test_duplicate_and_stale_ownership_is_rejected(self):
+        with self.assertRaisesRegex(B.BuildError, "listed twice"):
+            self.resolve(self.original, self.original)
+        with self.assertRaisesRegex(B.BuildError, "listed twice"):
+            self.resolve(self.new, self.new)
+        with self.assertRaisesRegex(B.BuildError, "no longer matches"):
+            self.resolve(dict(self.original, original={"cid": 60, "reg": 68}))
+        with self.assertRaisesRegex(B.BuildError, "no longer matches"):
+            self.resolve(dict(self.original, code="OUTDATED_D1_CUP"))
+        with self.assertRaisesRegex(B.BuildError, "existing competition code"):
+            self.resolve(dict(self.new, code="FL_ADV_TAKEN"))
+
+    def test_guard_rejects_other_stock_types_and_unknown_options(self):
+        with self.assertRaisesRegex(B.BuildError, "supported original National Cup"):
+            self.resolve({"kind": "national", "code": "CHILE_SUPER_CUP", "original": {"cid": 57, "reg": 69}})
+        with self.assertRaisesRegex(B.BuildError, "supported original National Cup"):
+            self.resolve(dict(self.original, kind="league"))
+        with self.assertRaisesRegex(B.BuildError, "retain the original"):
+            self.resolve(dict(self.original, name="Rename"))
+        with self.assertRaisesRegex(B.BuildError, "FL_ADV_"):
+            self.resolve(dict(self.new, code="FL_G067_LCUP"))
+        with self.assertRaisesRegex(B.BuildError, "must be a list"):
+            B.plan_advanced_domestic_cups({"advanced_domestic_cups": None}, None, None, None)
+
+    def test_build_refuses_a_planning_only_identity_before_runtime_or_io(self):
+        for plan in ({"advanced_domestic_cups": self.resolve(self.original, self.new)},
+                     {"settings": {"advanced_domestic_cups": [self.original]}}):
+            with self.subTest(plan=plan), patch.object(B, "check_newlife_runtime") as runtime:
+                with self.assertRaisesRegex(B.BuildError, "planning only"):
+                    B.build(plan, None, None)
+                runtime.assert_not_called()
+        with self.assertRaisesRegex(B.BuildError, "must be a list"):
+            B.build({"settings": {"advanced_domestic_cups": None}}, None, None)
+
+
+if __name__ == "__main__":
+    unittest.main()

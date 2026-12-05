@@ -339,6 +339,11 @@ class Cups(BuilderPage):
                 replacement = (proposed.get("club_world_cup") or {}).get("replace") or ""
                 if replacement.startswith("cup:"):
                     replaced_domestic_cup = replacement[4:]
+        try:
+            Q.B.require_advanced_domestic_cup_runtime(proposed.get("advanced_domestic_cups", []))
+        except Q.B.BuildError as exc:
+            error(parent, _("Cups"), str(exc))
+            return False
         if replaced_domestic_cup and any(league.get("cup") and league["name"].strip() == replaced_domestic_cup
                                          for league in recipe.get("leagues") or ()):
             try:
