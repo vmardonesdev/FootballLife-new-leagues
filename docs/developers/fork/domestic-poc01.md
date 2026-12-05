@@ -192,9 +192,31 @@ The installed category and phase entry points had the Swiss jumps at `0x1415789c
 
 The optional lab build `DOMESTIC_POC_CI` adds exactly one regulation 255 to the caller-owned region-29 category vector. It requires the verified Advanced profile, the exact active knockout master and its paired league, and the installed region-read and vector-append signatures. It uses the native u16 vector push and checks the existing entries' fingerprint. Checks for phase and helper exclusions still apply. Native region 26, the master record and the production ownership guards stay unchanged. The operator confirmed that PoC Eight Cup and all four correct quarter-finals were visible using the existing menu and round view, so the `kcup` selected-cup hooks were unnecessary. Readback selected CID 131 and matched all four fixture, tie, player route and calendar records against the prior opening snapshot.
 
-Opening evidence is `out/domestic-poc-lab/knockout-competition-info-open.json`. The resumption checkpoint is the manually played August 12 quarter-final against PoC Eight 08.
+Opening evidence is `out/domestic-poc-lab/knockout-competition-info-open.json`.
 
 **Task telemetry.** DevKit v0.3.0, rollout `rollout-2026-12-05T17-35-23-01a247eb-28c2-7491-84c2-c66264d758e3.jsonl`, opening investigation turn 6 started at `2026-12-05T21:47:18.091Z`. The operator confirmed the presentation after the interruption in turn 7, which started at `2026-12-05T21:53:25.038Z`. Both selected GPT-6.2 Sol / high. Use the DevKit reporter for reconciled usage at each closed boundary.
+
+### 2026 competition completion and retained saves
+
+The operator simulated the user quarter-final through the normal game menu. Native match 71352 recorded PoC Eight 01 losing 0–1 to PoC Eight 08. The four verified quarter-final winners fed the August 20 semi-finals, matches 71388 (08 vs 04) and 71389 (02 vs 06). Winners 08 and 06 fed match 71390 on August 28. PoC Eight 06 (club 71586) won the final 2–0. Native readback shows all seven played single legs and one calendar entry per match. This verifies the champion from the final result.
+
+The operator saved the completed competition in slot 2 (`ML00000001`). The file and its matching journal were copied and hash-verified under `out/advanced-knockout-ci/`. Slot 1 (`ML00000000`) still matched the original checkpoint hash. The full-process restart enabled the existing Mode B module in the Advanced lab only, with its two guard signatures verified offline. The module remained unarmed for the completed-slot recovery and separate manual replay.
+
+Evidence is in `out/domestic-poc-lab/knockout-quarter-finals-simulated.json`, `out/domestic-poc-lab/knockout-2026-champion.json`, and `out/advanced-knockout-ci/knockout-2026-first-run-sider.log`.
+
+Full-process reload of slot 2 reproduced the same seven match IDs, three round records, participants, scores, and calendar entries. The runner recovered champion 71586 from the saved native results. The operator then loaded original slot 1 and manually played the August 12 quarter-final, also losing 0–1 to PoC Eight 08. Separate snapshots and the operator confirmation distinguish the simulated and manually played tests of this same opening tie. Other results changed on replay, and the runner paired those replay winners in its semi-finals and final. Fast Forward was unarmed for this checkpoint. Evidence is in `out/domestic-poc-lab/knockout-2026-champion-reloaded.json` and `out/domestic-poc-lab/knockout-manual-replay.json`.
+
+### Mode B rollover stop
+
+The live Fast Forward hook armed Mode B on the unsaved replay, from August 21, 2026 to August 7, 2027. It logged 250 accepted continuations and disarmed at the target. Native date readback confirmed August 7, 2027 (day 218). The replay had already produced champion 71582 from its seven results.
+
+The runner stopped with `prior edition records survived rollover`. The active CID 131/regulation 255 master still reported start year 2026, two clubs, all three 2026 round records, and all seven played 2026 fixtures. It created zero 2027 cup fixtures. The next investigation is a regulation-255 edition cleanup contract covering the exact prior-round, match and calendar links before allocating a new edition. The pinned `kc_new_edition` path is the comparison point.
+
+Both processes closed without saving the rollover. Slot 1 and completed slot 2 matched their respective backup hashes. The shared Swiss journal had changed during simulation. The rollover journal was copied and hash-verified in the evidence directory, then the verified slot-2 journal was restored. The registration-only DLL, Sider configuration and manifest were restored and verified. Production ownership guards were preserved.
+
+Rollover readback is `out/domestic-poc-lab/knockout-2027-rollover-stop.json`. Live logs, the verified slot-2 checkpoint and both journal copies are under `out/advanced-knockout-ci/`.
+
+**Progression telemetry.** Turn 7 contained the confirmed Competition Info result and four operator checkpoints for the simulated quarter-final, separate final save, completed-slot reload with manual replay, and Mode B rollover. The DevKit reporter can reconcile usage and duration after turn closure. The reporter returned unavailable usage for the interrupted turn 6.
 
 ### Previously planned experiment sequence
 
