@@ -1,7 +1,6 @@
 """Controls and planner presentation for the Domestic workspace."""
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialogButtonBox, QFormLayout, QGridLayout,
                                QFrame, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QToolButton,
                                QVBoxLayout, QWidget)
@@ -37,34 +36,6 @@ def round_name(index, rounds):
     return _("Round %d") % (index + 1)
 
 
-class FormatSketch(QWidget):
-    def __init__(self, mode):
-        super().__init__()
-        self.mode = mode
-        self.setFixedSize(58, 36)
-
-    def paintEvent(self, _event):
-        p = QPainter(self)
-        p.setPen(self.palette().color(self.foregroundRole()))
-        if self.mode == "groups":
-            for y in (5, 21):
-                p.drawRect(3, y, 13, 9)
-                p.drawLine(17, y + 4, 28, y + 4)
-        else:
-            for y in (4, 12, 23, 31):
-                p.drawLine(4, y, 16, y)
-            p.drawLine(16, 4, 16, 12)
-            p.drawLine(16, 23, 16, 31)
-            p.drawLine(16, 8, 28, 8)
-            p.drawLine(16, 27, 28, 27)
-            if self.mode == "staggered":
-                p.drawEllipse(17, 16, 4, 4)
-                p.drawLine(22, 18, 28, 18)
-        p.drawLine(28, 8, 28, 27)
-        p.drawLine(28, 18, 45, 18)
-        p.drawEllipse(45, 15, 6, 6)
-
-
 class FormatPicker(QWidget):
     changed = Signal(str)
 
@@ -76,9 +47,9 @@ class FormatPicker(QWidget):
         group = QButtonGroup(self)
         for key, title, description in FORMATS:
             panel = QFrame(objectName="bluecard" if key == current else "card")
-            line = QHBoxLayout(panel)
-            line.addWidget(FormatSketch(key))
-            copy = QVBoxLayout()
+            copy = QVBoxLayout(panel)
+            copy.setContentsMargins(9, 5, 9, 5)
+            copy.setSpacing(2)
             button = QRadioButton(_(title), checked=key == current)
             group.addButton(button)
             self.choices[key] = button
@@ -87,7 +58,6 @@ class FormatPicker(QWidget):
             label.setWordWrap(True)
             copy.addWidget(label)
             copy.addWidget(hint(_("Offline ceiling · %d clubs") % format_capacity(key)))
-            line.addLayout(copy, 1)
             layout.addWidget(panel)
             button.toggled.connect(lambda selected, card=panel: self.highlight(card, selected))
             button.toggled.connect(lambda selected, k=key: self.changed.emit(k) if selected else None)
@@ -102,6 +72,55 @@ class FormatPicker(QWidget):
 
     def currentText(self):
         return self.choices[self.currentData()].text()
+
+
+def choice(values, selected):
+    box = QComboBox()
+    for value, label in values:
+        box.addItem(label, value)
+    box.setCurrentIndex(box.findData(selected))
+    return box
+
+
+class ClubSelection(QWidget):
+    changed = Signal()
+
+    def __init__(self, maximum, count):
+        super().__init__()
+        self.maximum = maximum
+        self.mode = choice(((0, _("All Teams")), (1, _("Top N"))), int(bool(count)))
+        self.number = QComboBox()
+        self.number.setAccessibleName(_("Top N club count"))
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(5)
+        layout.addWidget(self.mode)
+        layout.addWidget(self.number)
+        self.setValue(count)
+        self.mode.currentIndexChanged.connect(self.mode_changed)
+        self.number.currentIndexChanged.connect(self.changed)
+
+    def show_count(self, visible):
+        if visible and not self.number.count():
+            for n in range(1, self.maximum + 1):
+                self.number.addItem(str(n), n)
+        self.number.setVisible(visible)
+
+    def mode_changed(self):
+        with QSignalBlocker(self.number):
+            self.show_count(bool(self.mode.currentData()))
+        self.changed.emit()
+
+    def value(self):
+        return self.number.currentData() if self.mode.currentData() else 0
+
+    def setValue(self, count):
+        with QSignalBlocker(self.mode), QSignalBlocker(self.number):
+            self.mode.setCurrentIndex(self.mode.findData(int(bool(count))))
+            self.show_count(bool(count))
+            if count:
+                self.number.setCurrentIndex(self.number.findData(count))
+        self.changed.emit()
 
 
 class CupDate(QWidget):
@@ -130,10 +149,10 @@ class CupDate(QWidget):
 
     def suggest(self, day):
         date = None if day is None else self.edit.locale().toString(self.year.addDays(day % 365), self.edit.displayFormat())
-        text = _("Provisional · %s") % date if date else _("Automatic")
+        text = _("Auto · %s") % date if date else _("Automatic")
         if self.edit.specialValueText() != text:
             self.edit.setSpecialValueText(text)
-            self.edit.setToolTip(_("Cup-only example · %s. Live calendar availability is unchecked.") % date
+            self.edit.setToolTip(_("Estimated date · %s") % date
                                  if date else _("Automatic date"))
 
 class AddCupDialog(Dialog):

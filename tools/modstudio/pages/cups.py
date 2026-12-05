@@ -250,6 +250,11 @@ class Cups(BuilderPage):
         self.capture()
         return bool(self._drafts)
 
+    def retire_domestic(self):
+        editor = dict.get(self.domestic_section, "editor")
+        if editor is not None:
+            editor.retire()
+
     def owe(self, section, draft=None):
         """replace_editor(section, draft) a moment later: the old editor goes now, the new one is
         built when the window has painted the tab on screen, or the moment anybody asks for it
@@ -258,6 +263,8 @@ class Cups(BuilderPage):
         old = dict.get(section, "editor") if section["owed"] is None else None
         view = old.view_state() if old is not None else (section["owed"] or ({}, None))[0]
         if old is not None:
+            if isinstance(old, DomesticEditor):
+                old.retire()
             section["layout"].removeWidget(old)
             old.hide()
             old.deleteLater()
@@ -286,6 +293,8 @@ class Cups(BuilderPage):
         old = section["editor"]
         view = old.view_state() if old is not None else (view or {})
         if old is not None:
+            if isinstance(old, DomesticEditor):
+                old.retire()
             section["layout"].removeWidget(old)
             old.hide()
             old.deleteLater()

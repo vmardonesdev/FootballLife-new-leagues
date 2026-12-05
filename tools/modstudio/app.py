@@ -1433,6 +1433,8 @@ class Main(QMainWindow):
                     return
         self.settings["size"] = [self.width(), self.height()]
         self.save_settings()
+        if cups is not None:
+            cups.retire_domestic()
         super().closeEvent(e)
 
     def save_settings(self):

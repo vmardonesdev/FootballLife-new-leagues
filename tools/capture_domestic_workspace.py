@@ -10,8 +10,10 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QThreadPool
+from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QLabel
 
 import leaguebuilder as B
 from modstudio.pages import domestic as D
@@ -140,6 +142,7 @@ def main():
                 settle(editor)
                 dialog = D.AddCupDialog(editor, editor.creation_catalog())
                 show_dialog(window, dialog, args.output)
+                verify_fa_transitions(page, window, args.output, args.imported_artwork)
                 page.discard_section(page.domestic_section)
                 editor = page.domestic_section["editor"]
                 classic = editor.items[("ours", "Fiji Premier League", 0)]
@@ -152,6 +155,8 @@ def main():
                 if retained:
                     verify_artwork_transaction(page, project, folder)
                 window.close()
+                assert QThreadPool.globalInstance().waitForDone(5000), "Fixture Qt workers did not finish"
+                qa.processEvents()
 
 
 def show_dialog(window, dialog, output):
@@ -162,6 +167,37 @@ def show_dialog(window, dialog, output):
     capture(window, output / "add-cup.png", dialog)
     dialog.close()
     return 0
+
+
+def verify_fa_transitions(page, window, output, artwork):
+    editor = page.domestic_section["editor"]
+    fa_cup = editor.items[("original", 15)]
+    editor.tree.setCurrentItem(fa_cup)
+    editor.tree.scrollToItem(fa_cup)
+    assert editor._active.code == "ENGLAND_D1_CUP"
+    assert all(not editor.tabs.isTabEnabled(i) for i in (1, 2, 3))
+    capture(window, output / "original-basics-disabled.png")
+    cache = D.league_artwork.LeagueArtwork()
+    if artwork:
+        for division in editor.divisions:
+            if division.country == "England" and division.cid:
+                cache.images[division.cid] = QPixmap(str(artwork))
+    with patch.object(D.league_artwork, "for_game", return_value=cache), patch.object(D, "ask", return_value=True):
+        editor.opt_in.setChecked(True)
+        editor.tabs.setCurrentIndex(1)
+        if artwork:
+            assert all(not logo.pixmap().isNull() for logo in editor.division_logos)
+        editor.opt_in.setChecked(False)
+        editor.opt_in.setChecked(True)
+        editor.tabs.setCurrentIndex(1)
+        settle(editor)
+        if artwork:
+            assert all(not logo.pixmap().isNull() for logo in editor.division_logos)
+        row_names = [editor.participants.itemAt(i).widget().findChild(QLabel, "cardtitle").text()
+                     for i in range(editor.participants.count())]
+        assert row_names[0:2] == ["Premier League", "EFL Championship"], row_names
+        capture(window, output / "participants-after-restore.png")
+        editor.opt_in.setChecked(False)
 
 
 def verify_artwork_transaction(page, project, folder):

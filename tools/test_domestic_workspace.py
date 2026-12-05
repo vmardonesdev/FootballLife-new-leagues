@@ -1,15 +1,18 @@
 """Offline Domestic UI, using real planner functions and disposable metadata."""
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import tempfile
 from contextlib import ExitStack
-from unittest.mock import patch
+from threading import Event
+from unittest.mock import Mock, patch
 
+from PySide6.QtCore import QThreadPool
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QPushButton
+from PySide6.QtWidgets import QDialogButtonBox, QLabel, QLineEdit
 
 from test_cups_page import App, B, Cups, activate_cups, ok, qa, recipe
 from test_advanced_domestic_cups import competition, regulation
@@ -134,7 +137,7 @@ def run():
            page.remove_cup not in page.more_button.menu().actions()
            and editor.requests[ORIGINAL.code]["original"] == {"cid": 56, "reg": 68})
         ok("approved internal tabs present", [editor.tabs.tabText(i) for i in range(editor.tabs.count())] ==
-           ["Setup", "Participants", "Rounds && Rules", "Calendar"])
+           ["Basics", "Participants", "Rounds && Rules", "Calendar"])
         ok("ordinary draft editing has not called the planner synchronously", not queued and not editor._plans)
         editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
         complete(editor, queued)
@@ -220,7 +223,7 @@ def run():
         lower[1].setChecked(True)
         lower[2].setValue(6)
         editor.mode.choices["staggered"].setChecked(True)
-        editor.entry_controls[LOWER.source].setValue(2)
+        editor.entry_controls[LOWER.source].setCurrentIndex(1)
         editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
         complete(editor, queued)
         ok("division Top N and entry rounds resolve through the planner", metric(editor, 0) == "22"
@@ -232,7 +235,7 @@ def run():
         editor.seed.setValue(42)
         editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
         legs, venue, _extra, _pens, first, second = editor.round_controls[0]
-        legs.setValue(2)
+        legs.setCurrentIndex(legs.findData(2))
         second = editor.round_controls[0][5]
         venue.setCurrentIndex(venue.findData("neutral"))
         first.edit.setDate(D.CupDate.year.addDays(8))
@@ -257,8 +260,8 @@ def run():
         editor = section["editor"]
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         editor.set_identity("name", "Copa Chile Revised")
-        next(button for button in editor.tabs.findChildren(QPushButton)
-             if button.text() == "Restore Original Format").click()
+        with patch.object(D, "ask", return_value=True):
+            editor.opt_in.setChecked(False)
         editor.tree.setCurrentItem(editor.items[("advanced", added)])
         with patch.object(D, "ask", return_value=True):
             page.remove_cup.trigger()
@@ -305,6 +308,125 @@ def run():
         page.close()
 
 
+def transitions():
+    queued = []
+    top, lower = replace(TOP, cid=55, tier=1), replace(LOWER, cid=370, tier=2)
+    image = QPixmap(28, 20)
+    image.fill()
+    cache = Mock()
+    cache.preview.return_value = image
+    with ExitStack() as stack:
+        for obj, name, kwargs in (
+            (D, "domestic_catalog", {"return_value": ([lower, top], [ORIGINAL], {67: "Chile"})}),
+            (D, "is_27", {"return_value": True}),
+            (D.B, "game_leagues", {"return_value": GAME}),
+            (D.B, "game_tops", {"return_value": []}),
+            (D.league_artwork, "for_game", {"return_value": cache}),
+            (D, "competition_preview", {"side_effect": preview}),
+            (D, "run_job", {"side_effect": lambda work, done, failed: queued.append((work, done))}),
+        ):
+            stack.enter_context(patch.object(obj, name, **kwargs))
+        app, page, editor = controls(True)
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        ok("original advanced tabs are disabled and explain how to enable them",
+           all(not editor.tabs.isTabEnabled(i) and "Enable advanced" in editor.tabs.tabToolTip(i) for i in (1, 2, 3)))
+        editor.opt_in.setChecked(True)
+        editor.set_field("divisions", [{"original": 67}])
+        complete(editor, queued)
+        editor.tabs.setCurrentIndex(1)
+        ok("division display order follows tier without changing the catalog order used for seeding",
+           any(label.text() == top.name for label in editor.participants.itemAt(0).widget().findChildren(QLabel))
+           and editor.division_controls[0][0] == lower)
+        ok("division artwork is visible before the restore and re-enable sequence",
+           all(not logo.pixmap().isNull() for logo in editor.division_logos))
+        editor.change_mode("groups")
+        ok("a new format does not show the old cached bracket while pending",
+           not editor.flow.signature and metric(editor, 0) == "—")
+        complete(editor, queued)
+        editor.change_mode("staggered")
+        complete(editor, queued)
+        plan = editor._plans[ORIGINAL.code]
+        ok("staggered with every cohort in round one adapts the plain bracket contract",
+           "incoming" not in plan["knockout"]["rounds"][0] and plan["entry_arrivals"] == (16, 0, 0, 0)
+           and "16 enter: Liga de Primera" in editor.flow.signature[0][2:])
+        editor.check_plan()
+        ok("identical verified staggered request reuses the checked result", not queued)
+        with patch.object(D, "ask", return_value=False):
+            editor.opt_in.setChecked(False)
+        ok("cancel restores the checkbox and keeps the advanced draft", editor.opt_in.isChecked()
+           and editor.requests[ORIGINAL.code]["divisions"] == [{"original": 67, "entry_round": 1}])
+        editor.set_field("draw", {"method": "shuffle", "seed": 42})
+        editor.check_plan()
+        work, done = queued.pop()
+        with patch.object(D, "ask", return_value=True):
+            editor.opt_in.setChecked(False)
+        editor.opt_in.setChecked(True)
+        editor.tabs.setCurrentIndex(1)
+        done(work(None))
+        ok("pending obsolete result cannot replace the re-enabled draft or its logos",
+           not editor._plans and not editor.flow.signature
+           and all(not logo.pixmap().isNull() for logo in editor.division_logos))
+        editor.set_field("divisions", [{"original": 67}])
+        complete(editor, queued)
+        editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
+        legs = editor.round_controls[0][0]
+        legs.setCurrentIndex(legs.findData(2))
+        editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
+        first, second = editor.round_controls[0][-2:]
+        first.edit.setDate(D.CupDate.year.addDays(8))
+        second.edit.setDate(D.CupDate.year.addDays(11))
+        schedule = deepcopy(editor.requests[ORIGINAL.code]["round_dates"])
+        editor.reset_rounds()
+        complete(editor, queued)
+        ok("resetting rules preserves saved return-leg dates and reports an actionable conflict",
+           editor.requests[ORIGINAL.code]["round_dates"] == schedule
+           and "saved return date with single-leg rules" in editor.summary.text())
+        legs = editor.round_controls[0][0]
+        legs.setCurrentIndex(legs.findData(2))
+        rules = deepcopy(editor.requests[ORIGINAL.code]["round_rules"])
+        editor.reset_dates()
+        complete(editor, queued)
+        ok("restoring automatic dates does not reset the round rules",
+           editor.requests[ORIGINAL.code]["round_rules"] == rules
+           and "round_dates" not in editor.requests[ORIGINAL.code])
+        editor.set_field("draw", {"method": "shuffle", "seed": 7})
+        editor.check_plan()
+        work, done = queued.pop()
+        page.retire_domestic()
+        done(work(None))
+        ok("retiring the editor drops a running result and prevents a replacement check",
+           not editor._checking and not editor._timer.isActive() and not editor._plans)
+        page.close()
+
+
+def worker_shutdown():
+    started, release = Event(), Event()
+
+    def delayed(*args):
+        started.set()
+        assert release.wait(5), "Fixture worker did not receive its release signal"
+        return preview(*args)
+
+    with patch.object(D, "domestic_catalog", return_value=([TOP], [ORIGINAL], {67: "Chile"})), \
+            patch.object(D, "is_27", return_value=True), patch.object(D.B, "game_leagues", return_value=GAME), \
+            patch.object(D.B, "game_tops", return_value=[]), patch.object(D, "competition_preview", side_effect=delayed):
+        _app, page, editor = controls(True)
+        editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
+        editor.customize(True)
+        assert ORIGINAL.code in editor.requests
+        editor.check_plan()
+        try:
+            assert started.wait(5), "Fixture checker did not start"
+            page.retire_domestic()
+            page.close()
+        finally:
+            release.set()
+        assert QThreadPool.globalInstance().waitForDone(5000), "Fixture Qt worker did not finish"
+        qa.processEvents()
+        ok("a real Qt worker finishes after close without publishing or restarting",
+           not editor._checking and not editor._timer.isActive() and not editor._plans)
+
+
 def build_gate():
     advanced = {"advanced_domestic_cups": [{"kind": "league", "name": "Test", "code": "FL_ADV_TEST"}]}
     with patch.object(B.B, "FL27", False):
@@ -328,5 +450,7 @@ def build_gate():
 
 if __name__ == "__main__":
     run()
+    transitions()
+    worker_shutdown()
     build_gate()
     print("Domestic workspace checks passed")
