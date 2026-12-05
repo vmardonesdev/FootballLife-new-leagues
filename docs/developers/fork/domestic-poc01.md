@@ -1,6 +1,6 @@
 # Domestic Cups native viability · PoC 0–1
 
-**Status.** The isolated FL27 Classic lab launched and loaded the DomesticPoC overlay. Native readback verified the matched Classic cup's registration and opening schedule in the new August 1, 2026 Master League. Quarter-final results and winner advancement passed on September 26. Final completion and post-round recovery remain unverified. The isolated Advanced overlay loaded its empty master in-game. Active registration and runner execution remain blocked.
+**Status.** The isolated FL27 Classic lab launched and loaded the DomesticPoC overlay. Native readback verified the matched Classic cup's registration and opening schedule in the new August 1, 2026 Master League. Quarter-final results and winner advancement passed on September 26. Final completion and post-round recovery remain unverified. The isolated Advanced overlay loaded its empty master in-game. Stage start succeeded on August 4, but active registration was not established. Domestic Cups development is paused for DevKit workflow work.
 
 ## Evidence audit
 
@@ -39,7 +39,7 @@ Use a fresh output directory. `evidence.json` includes the recipes, matched fiel
 | --- | --- | --- |
 | Isolated launch | PASS — FL27 window, exact lab process and overlay, native save resolver and day hook verified | NOT TESTED |
 | New Master League | PASS — operator created the lab career as PoC Eight 01 and reported August 1, 2026 | NOT TESTED |
-| Native registration, identity, entrants and opening fixtures | PASS — master CID 131/regulation 255, eight unique clubs, four quarter-finals and three later single-leg records | BLOCKED — loader explicitly rejects the declared owner and there is no live runner binding |
+| Native registration, identity, entrants and opening fixtures | PASS — master CID 131/regulation 255, eight unique clubs, four quarter-finals and three later single-leg records | PARTIAL — empty master loaded and stage start succeeded. Active registration failed under the current probe; no participants or fixtures were created. |
 | Calendar registration | PASS — all seven IDs occurred once on their recorded dates | NOT TESTED |
 | AI simulation and result registration | PASS — all four quarter-finals simulated, including PoC Eight 01's 4–2 result | NOT TESTED |
 | Winner-dependent advancement | PASS — quarter-final winners populated both semi-finals | NOT TESTED |
@@ -98,7 +98,17 @@ zig cc -shared -target x86_64-windows-gnu -O2 -DDOMESTIC_POC_REGISTER -fno-sanit
 
 Save the empty Advanced career in its own checkpoint and close both lab processes before enabling the probe. Reload that checkpoint. Inspect the `DOMESTIC_POC_REGISTER` log and native master at the next hub. If the day hook has not yet run, advance one normal day. Stop before saving any result from the probe. `-Mode Disable` restores the lab's original loader configuration after both processes close.
 
-### Next experiment
+### August 4 registration result and pause point
+
+The 2026 pre-probe save loaded under SteamID 20279902 with the master still empty and inactive. On the first normal advance, the Swiss day hook called `start_stage` for regulation 255 on internal day 213. It returned 1. The readback at the August 4 hub found the same CID 131 and knockout format 3 with start year `2026`, active bit clear, zero clubs, zero rounds and zero matches after the scoped `register_all` call. The Join summary reported one registration entry, one door refusal and zero builds. The summary does not name a refusal reason. Stage start is verified. Active registration did not succeed in this run.
+
+Evidence is in `out/domestic-poc-lab/advanced-registration-after-load.json`, `advanced-registration-august-04.json` and the current lab Sider log. Both game and Sider were closed without saving after the attempt. The pre-probe Advanced save and the independent Classic save remain in profiles 20279902 and 20279901 respectively. The lab still selects the Advanced identity overlay with the one-shot registration loader enabled. The original identity loader and Classic configuration remain recoverable through the existing lab commands. No profile was archived or moved.
+
+### Next investigation on resumption
+
+Trace the `register_all` → Join door → native eligibility decision for the exact 131/255 master. Establish which native check leaves the active bit clear after a successful stage start. Use the existing `door_pre`/`door_post` trace and compare the call, empty roster, date-vector inputs and loaded record flags with the pinned `kc_register` and `kc_dates` path. Empty-roster rejection and missing date records are hypotheses. Do not force the active bit or add participants or dates merely to pass the door until the rejecting condition is understood. If a targeted observation is required, begin from the unchanged pre-probe save and instrument the decision for regulation 255 only. Active registration is the gate before fixture creation. No further native experiments are authorized during the pause.
+
+### Previously planned experiment sequence
 
 The original loader still intentionally rejects staged ownership to prevent Advanced writes without an execution contract. The matched on-disk `DAYCHK` bytes and actual install trace identify `daychk_handler` after the engine's day callback as the candidate for serialized game-thread execution. The Lua file-open tick is unsuitable as the primary trigger because native notes show it can miss days under Fast Forward. A later experimental caller should log and check thread identity, timeline and edition, and re-run recovery before creating anything after a reload. Bind only the exact new regulation in a lab-specific binary, with a separate experimental SteamID. The installed day hook verifies the entry point on this build. It does not prove Advanced registration or safe writes.
 
