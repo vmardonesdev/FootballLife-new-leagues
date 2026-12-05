@@ -1,4 +1,4 @@
-"""Read match and calendar records from the verified Classic Domestic Cups lab."""
+"""Read match and calendar records from the verified Domestic Cups lab."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -13,8 +13,8 @@ from central_probe_audit import read_fixtures
 from domestic_poc_preflight import ROOT
 
 
-def advanced_identity_checkpoint(pid, lab, label):
-    """Inspect the unloaded runner's master without registering or creating a match."""
+def advanced_identity_checkpoint(pid, lab, label, *, direct=False):
+    """Inspect the Advanced master without writing to the game process."""
     from leagues_probe import inspect_competition_info
 
     game = lab / "FL27"
@@ -32,7 +32,10 @@ def advanced_identity_checkpoint(pid, lab, label):
         if not block:
             raise SystemExit("The native competition block is unavailable. Load the isolated Master League first.")
         data = inspect_competition_info(mem, block, {reg})
-        evidence["rounds"] = [row["kind"] for row in data["rounds"] if row["regulation"] == reg]
+        rounds = [row for row in data["rounds"] if row["regulation"] == reg]
+        evidence["rounds"] = [row["kind"] for row in rounds]
+        if direct:
+            evidence["round_details"] = rounds
         if str(reg) in data["records"]:
             row = bytes.fromhex(data["records"][str(reg)])
             evidence["registration"] = {
@@ -40,7 +43,58 @@ def advanced_identity_checkpoint(pid, lab, label):
                 "format": unpack_from("<I", row, 0x84)[0], "teams": (unpack_from("<I", row, 0x308)[0] >> 16) & 0x7f,
                 "active": bool(row[0x305] & 1), "start": unpack_from("<H", row, 0x2fc)[0],
             }
-    matches = list(read_fixtures(pid, (game / "FL_2027.exe").resolve(strict=True), {reg}, inspect=inspect))
+            if direct:
+                evidence["club_handles"] = [
+                    unpack_from("<I", row, 0x170 + 4 * i)[0]
+                    for i in range(min(evidence["registration"]["teams"], 48))
+                ]
+    executable = (game / "FL_2027.exe").resolve(strict=True)
+    if direct:
+        ids, days = [], []
+        native = list(read_fixtures(pid, executable, {11, 68, reg},
+                                    match_ids=ids, day_lists=days, inspect=inspect))
+        matches = [row for row in native if row[0] == reg]
+        evidence["fixture_counts"] = Counter(row[0] for row in native)
+        evidence["fixtures"] = [
+            dict(match=mid, kind=kind, date=ymd, flags=flags, home=home, away=away,
+                 calendar_days=[day for day, entries in enumerate(days)
+                                for entry in entries if entry == mid])
+            for mid, (rid, kind, ymd, flags, home, away, _) in zip(ids, native) if rid == reg
+        ]
+        evidence["probe_log"] = [line for line in log.splitlines() if "DOMESTIC_POC_DIRECT:" in line]
+        if evidence["registration"] and len(evidence["fixtures"]) == len(evidence["round_details"]) == 1:
+            fixture = evidence["fixtures"][0]
+            round_row = evidence["round_details"][0]
+            registration = evidence["registration"]
+            clubs = evidence.get("club_handles", [])
+            try:
+                expected_day = (date(*fixture["date"]) - date(fixture["date"][0], 1, 1)).days
+            except ValueError:
+                expected_day = None
+            slots = round_row["slots"]
+            evidence["direct_checks"] = {
+                "master": registration["cid"] == cid and registration["reg"] == reg
+                and registration["format"] == 3 and registration["start"] == 2026,
+                "inactive_during_creation": any(
+                    "fixture verified" in line and line.endswith("active 0")
+                    for line in evidence["probe_log"]
+                ),
+                "completed_publication": any(
+                    f"PASS match {fixture['match']} round {round_row['index']} " in line
+                    and line.endswith(f"active {int(registration['active'])}")
+                    for line in evidence["probe_log"]
+                ),
+                "club_list": [club >> 14 for club in clubs] == [71582, 71583],
+                "fixture": fixture["kind"] == 0x2e and fixture["flags"] & 0x70 == 0x20
+                and (fixture["home"], fixture["away"]) == (71582, 71583),
+                "calendar": expected_day is not None and fixture["calendar_days"] == [expected_day],
+                "round_and_tie": round_row["kind"] == 0x2e and len(slots) == 1
+                and slots[0]["match_ids"] == (fixture["match"] & 0xffff, 0xffff)
+                and (slots[0]["key"] >> 22) & 0x1f == 0
+                and list(slots[0]["clubs"]) == clubs,
+            }
+    else:
+        matches = list(read_fixtures(pid, executable, {reg}, inspect=inspect))
     evidence["matches"] = len(matches)
     evidence["empty_master"] = (evidence["registration"] ==
                                 {"cid": cid, "reg": reg, "format": 3, "teams": 0, "active": False, "start": 65535}
@@ -87,20 +141,24 @@ def main():
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--label", required=True)
     parser.add_argument("--lab", type=Path, default=ROOT / "out" / "domestic-poc-lab")
-    parser.add_argument("--advanced-identity", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--advanced-identity", action="store_true")
+    mode.add_argument("--advanced-direct", action="store_true")
     args = parser.parse_args()
     lab = args.lab.resolve(strict=True)
     if lab.parent != ROOT / "out" or not args.label.replace("-", "").isalnum():
         parser.error("use a lab inside this worktree's out directory and an alphanumeric checkpoint label")
-    if args.advanced_identity:
-        result = advanced_identity_checkpoint(args.pid, lab, args.label)
+    if args.advanced_identity or args.advanced_direct:
+        result = advanced_identity_checkpoint(args.pid, lab, args.label, direct=args.advanced_direct)
     else:
         result = checkpoint(args.pid, lab, args.label)
     output = lab / (args.label + ".json")
     with output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
         stream.write("\n")
-    if args.advanced_identity:
+    if args.advanced_direct:
+        print(f"{output}: {result['matches']} Advanced fixture(s)")
+    elif args.advanced_identity:
         print(f"{output}: empty Advanced master {'observed' if result['empty_master'] else 'not established'}")
     else:
         print(f"{output}: {len(result['cup'])} Classic cup records")

@@ -39,6 +39,9 @@ static int domestic_poc_source(void)
   return 1;
 }
 
+#ifdef DOMESTIC_POC_DIRECT
+#include "fl26domestic_poc_direct.h"
+#else
 static void domestic_poc_register(void)
 {
   static int checked, attempted;
@@ -74,3 +77,4 @@ static void domestic_poc_register(void)
   logf("DOMESTIC_POC_REGISTER: cid %u reg %u start %d active %d matches %d (%s)",
        cid, reg, (int)started, active, matches, active && matches == 0 ? "registered empty" : "not established");
 }
+#endif
