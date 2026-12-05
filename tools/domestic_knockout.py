@@ -91,10 +91,8 @@ def plan_cohort_knockout(cohorts):
     return {"rounds": rounds, "matches": next_winner - count - 1}
 
 
-def knockout_payload(cup, owners, reg, edition, current, previous=None):
-    """Resolve same-edition cohorts and bind the graph to its staged owner."""
-    if cup.get("format") != "knockout" or not cup.get("divisions"):
-        raise ValueError("Knockout requires a planned format and divisions")
+def cup_participants(cup, owners, reg, edition, current, previous):
+    """Resolve same-edition cohorts for the verified staged owner."""
     owner = owners.get(reg, {})
     original = cup["ownership"] == "customized-original"
     cid = owner.get("cid")
@@ -102,13 +100,27 @@ def knockout_payload(cup, owners, reg, edition, current, previous=None):
             or type(reg) is not int or not 1 <= reg <= 1023
             or type(cid) is not int or not 1 <= cid <= 1023
             or (original and (reg, cid) != (cup["reg"], cup["cid"]))):
-        raise ValueError("Advanced knockout does not match its staged owner")
+        raise ValueError("Advanced cup does not match its staged owner")
     if type(edition) is not int or not 1 <= edition <= 0xffffffff:
-        raise ValueError("Invalid knockout edition")
+        raise ValueError("Invalid cup edition")
     cohorts = select_participants(cup["divisions"], edition, current, previous)
     clubs = [club for _, cohort in cohorts for club in cohort]
     if any(club >= (1 << 18) for club in clubs):
-        raise ValueError("Knockout participant ID exceeds the native handle range")
+        raise ValueError("Cup participant ID exceeds the native handle range")
+    return cid, cohorts, clubs
+
+
+def knockout_round_words(bracket):
+    for stage in bracket["rounds"]:
+        yield len(stage["ties"])
+        yield from (ref for pair in stage["ties"] for ref in pair)
+
+
+def knockout_payload(cup, owners, reg, edition, current, previous=None):
+    """Resolve same-edition cohorts and bind the graph to its staged owner."""
+    if cup.get("format") != "knockout" or not cup.get("divisions"):
+        raise ValueError("Knockout requires a planned format and divisions")
+    cid, cohorts, clubs = cup_participants(cup, owners, reg, edition, current, previous)
     entry_rounds = [division.get("entry_round", 1) for division in cup["divisions"]]
     bracket = plan_cohort_knockout([(len(cohort), stage) for (_, cohort), stage in zip(cohorts, entry_rounds)])
     if cup.get("knockout") != bracket:
@@ -119,7 +131,5 @@ def knockout_payload(cup, owners, reg, edition, current, previous=None):
     words = [version, cid, reg, edition, len(clubs), *clubs]
     if version >= 2:
         words.extend(stage for (_, cohort), stage in zip(cohorts, entry_rounds) for _ in cohort)
-    for stage in bracket["rounds"]:
-        words.append(len(stage["ties"]))
-        words.extend(ref for pair in stage["ties"] for ref in pair)
+    words.extend(knockout_round_words(bracket))
     return words

@@ -19,6 +19,16 @@ typedef struct {
   uint8_t source[DK_MAX_CLUBS - 1][2];
 } domestic_knockout;
 
+static inline int dk_same_graph(const domestic_knockout* a, const domestic_knockout* b)
+{
+  return a->cid == b->cid && a->reg == b->reg && a->edition == b->edition
+      && a->count == b->count && a->rounds == b->rounds
+      && !memcmp(a->clubs, b->clubs, sizeof a->clubs)
+      && !memcmp(a->entry, b->entry, sizeof a->entry)
+      && !memcmp(a->end, b->end, sizeof a->end)
+      && !memcmp(a->source, b->source, sizeof a->source);
+}
+
 /* Counted by the packet length: version, cid, reg, edition, club count, IDs,
    entry rounds (v2+), then tie count and pairs of references for each round.
    Version 3 permits multi-kind rounds and larger fields.
@@ -83,14 +93,7 @@ static inline int dk_init(domestic_knockout* state, const uint32_t* words, unsig
     remaining -= ties;
   }
   if (remaining != 1 || cursor != len) return 0;
-  if (state->edition) {
-    return state->cid == next.cid && state->reg == next.reg && state->edition == next.edition
-        && state->count == next.count && state->rounds == next.rounds
-        && !memcmp(state->clubs, next.clubs, sizeof next.clubs)
-        && !memcmp(state->entry, next.entry, sizeof next.entry)
-        && !memcmp(state->end, next.end, sizeof next.end)
-        && !memcmp(state->source, next.source, sizeof next.source);
-  }
+  if (state->edition) return dk_same_graph(state, &next);
   *state = next;
   return 1;
 }

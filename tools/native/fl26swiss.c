@@ -21929,6 +21929,7 @@ static void sider_site_scan(uint64_t exe_base)
 #define DOMESTIC_STAGED_ONLY 93
 #include "fl26domestic.h"
 #include "fl26domestic_runner.h"
+#include "fl26domestic_groups.h"
 static uint16_t g_domestic_owners[DOMESTIC_ID_LIMIT][2];   /* by regulation: cid, suppress stock */
 static int g_domestic_count;
 static uint16_t g_domestic_door_reg;
@@ -21941,6 +21942,14 @@ static inline int domestic_knockout_init(domestic_knockout* state, const uint32_
   if (!words || len < 5 || words[2] >= DOMESTIC_ID_LIMIT
       || !words[1] || g_domestic_owners[words[2]][0] != words[1]) return 0;
   return dk_init(state, words, len);
+}
+
+static inline int domestic_group_init(dg_stage* stage, const uint32_t* words, unsigned len,
+                                      const uint32_t* days, unsigned days_count)
+{
+  if (!words || len < 9 || words[2] >= DOMESTIC_ID_LIMIT || words[4] >= DOMESTIC_ID_LIMIT
+      || !words[1] || g_domestic_owners[words[2]][0] != words[1] || g_domestic_owners[words[4]][0]) return 0;
+  return dg_init(stage, words, len, days, days_count);
 }
 
 static uint64_t domestic_native_kinds(void)
@@ -22092,6 +22101,44 @@ static void domestic_native_create(void* ctx, dk_round_key key, unsigned n, unsi
 /* Dormant adapter: installation is still blocked; a live caller must own the
    registered master and run only on the serialized game thread. */
 static const dk_runtime DOMESTIC_NATIVE_IO = {domestic_native_read, domestic_native_create, 0};
+
+/* Dormant readback for the replica layout. A master-scoped or undated match
+   cannot establish group/edition ownership and stops the handoff. */
+static inline int domestic_group_read(const dg_stage* stage, dg_result* out, unsigned* count)
+{
+  if (!g_base || !stage->bracket.edition || stage->bracket.reg >= DOMESTIC_ID_LIMIT
+      || g_domestic_owners[stage->bracket.reg][0] != stage->bracket.cid) return 0;
+  uint16_t cid = stage->bracket.cid;
+  const unsigned char* master = get_rec(stage->master);
+  if (!master || *(const uint32_t*)(master + 0x80) != cid) return 0;
+  for (unsigned g = 0; g < stage->groups; g++) {
+    const unsigned char* row = get_rec(dg_group_reg(stage, g));
+    if (!row || *(const uint32_t*)(row + 0x80) != cid) return 0;
+  }
+  uint32_t cap;
+  const unsigned char* table = car_matches(&cap);
+  if (!table) return 0;
+  unsigned n = 0;
+  for (uint32_t i = 0; i < cap; i++) {
+    const unsigned char* m = table + (size_t)i * MATCH_STRIDE;
+    uint32_t mid = kc_mid(m);
+    if (mid == 0xffff) continue;
+    uint16_t reg = *(const uint16_t*)(m + 4);
+    if (reg == stage->master) return 0;
+    if ((reg & 1023) != stage->master) continue;
+    if ((reg >> 10) > stage->groups) return 0;
+    int day = ko_mdate(m);
+    if (day < 0 || n == stage->games_count) return 0;
+    int played = (m[7] & 0x40) != 0;
+    /* dg_qualify proves the exact absolute date and pair for this edition. */
+    out[n++] = (dg_result){mid, stage->bracket.edition, (uint32_t)day,
+                          *(const uint32_t*)(m + 0x14) >> 14, *(const uint32_t*)(m + 0x18) >> 14,
+                          cid, reg, played ? DK_PLAYED : DK_PENDING,
+                          played ? m[0x1c] : 0, played ? m[0x1f] : 0};
+  }
+  *count = n;
+  return 1;
+}
 
 static int domestic_empty_master(const unsigned char* row, uint16_t reg, uint16_t cid)
 {

@@ -3291,9 +3291,12 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
         if code.upper() in seen_codes:
             raise BuildError("Advanced domestic cup %s is listed twice" % code)
         seen_codes.add(code.upper())
-        identity_fields = set(request) - {"divisions", "format"}
-        if "format" in request and (request["format"] != "knockout" or "divisions" not in request):
-            raise BuildError("%s: advanced cup format must be knockout with selected divisions" % code)
+        identity_fields = set(request) - {"divisions", "format", "group_stage"}
+        fmt = request.get("format")
+        if "format" in request and (fmt not in ("knockout", "groups_knockout") or "divisions" not in request):
+            raise BuildError("%s: advanced cup format must be knockout or groups_knockout with selected divisions" % code)
+        if ("group_stage" in request) != (fmt == "groups_knockout"):
+            raise BuildError("%s: groups_knockout requires its group_stage configuration" % code)
 
         if "original" in request:
             if identity_fields != {"kind", "code", "original"}:
@@ -3327,6 +3330,8 @@ def plan_advanced_domestic_cups(recipe, comp, regrow, region_of_cid):
             planned.append({"ownership": "advanced-generated", "kind": kind, "code": code, "name": name.strip()})
         if "format" in request:
             planned[-1]["format"] = request["format"]
+        if fmt == "groups_knockout":
+            planned[-1]["group_stage"] = request["group_stage"]
     return planned
 
 
@@ -3379,13 +3384,16 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
             divisions.append(division)
         cup["divisions"] = divisions
         cup["participant_count"] = sum(d.get("top", d["clubs"]) for d in divisions)
-        if cup.get("format") == "knockout":
-            from domestic_knockout import plan_cohort_knockout
-            try:
+        try:
+            if cup.get("format") == "knockout":
+                from domestic_knockout import plan_cohort_knockout
                 cup["knockout"] = plan_cohort_knockout([(d.get("top", d["clubs"]), d.get("entry_round", 1))
                                                       for d in divisions])
-            except ValueError as exc:
-                raise BuildError("%s: %s" % (cup["code"], exc)) from exc
+            elif cup.get("format") == "groups_knockout":
+                from domestic_groups import plan_groups
+                cup["groups_plan"] = plan_groups(cup["group_stage"], cup["participant_count"])
+        except ValueError as exc:
+            raise BuildError("%s: %s" % (cup["code"], exc)) from exc
 
 
 def require_advanced_domestic_cup_runtime(requests):
@@ -7698,6 +7706,10 @@ def describe(pl, base=None, game=None):
         count = ", %d planned participants" % cup["participant_count"] if "participant_count" in cup else ""
         if "knockout" in cup:
             count += ", %d rounds and %d matches" % (len(cup["knockout"]["rounds"]), cup["knockout"]["matches"])
+        if "groups_plan" in cup:
+            stage = cup["groups_plan"]
+            count += ", %d group matchdays, %d knockout dates and %d matches" % (
+                stage["group_matchdays"], stage["knockout_dates"], stage["total_matches"])
         lines.append("  %s (%s): advanced domestic cup%s, planning only" % (cup["name"], cup["code"], count))
     for cup in pl.get("home_cups") or []:
         what = {"league": "league cup", "playoff": "playoff, filled on day %d" % cup["opts"]["fill"],

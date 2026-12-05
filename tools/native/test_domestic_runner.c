@@ -83,6 +83,7 @@ static dk_runner fresh(unsigned cid, unsigned reg, unsigned edition)
 #define FAKE_CAL 0x2000
 static unsigned char fake_block[0x2000 + 365 * (0x94 + 16) + 16];
 static unsigned char fake_owner[0x50], fake_master[0x314], fake_league[0x314], fake_round[0x208];
+static unsigned char fake_group_master[0x314], fake_group[0x314];
 static unsigned native_created, width;
 static int round_exists;
 
@@ -108,7 +109,14 @@ static void native_stub(unsigned rva, uintptr_t target)
 }
 
 static void* fake_getowner(void) { return fake_owner; }
-static void* fake_getrec(void* blk, uint64_t id) { return blk == fake_block && id == 68 ? fake_master : 0; }
+static void* fake_getrec(void* blk, uint64_t id)
+{
+  if (blk != fake_block) return 0;
+  if (id == 68) return fake_master;
+  if (id == 370) return fake_group_master;
+  if (id == 1394) return fake_group;
+  return 0;
+}
 static void* fake_findrec(void* blk, uint64_t id) { return blk == fake_block && id == 1 ? fake_league : 0; }
 
 static unsigned char* fake_match(void* blk, uint64_t id)
@@ -222,9 +230,36 @@ static void test_native_adapter(unsigned test_width)
   *(uint16_t*)(fake_block + TODAY_OFF) = 95;
   assert(dk_recover(&run, &DOMESTIC_NATIVE_IO) == DK_WAIT && run.completed == 1);
   assert(run.cup.winners[0] == 11 && run.cup.winners[1] == 12);
+
+  const uint32_t words[] = {1, 56, 68, EDITION, 370, 1, 2, 1, 2, 11, 14, 1, 1, 2};
+  const uint32_t day_number = EDITION * 365 + 95;
+  dg_stage groups = {0};
+  assert(domestic_group_init(&groups, words, sizeof words / sizeof *words, &day_number, 1));
+  *(uint16_t*)fake_group_master = 370;
+  *(uint16_t*)fake_group = 1394;
+  *(uint32_t*)(fake_group_master + 0x80) = *(uint32_t*)(fake_group + 0x80) = 56;
+  dg_result evidence[1];
+  unsigned received = 0;
+  *(uint32_t*)orphan = (width == 4 ? 65536 : 0) + 3;
+  *(uint16_t*)(orphan + 4) = 1394;
+  *(uint16_t*)(orphan + 8) = EDITION;
+  orphan[10] = 4; orphan[11] = 6;
+  *(uint32_t*)(orphan + 0x14) = 11u << 14;
+  *(uint32_t*)(orphan + 0x18) = 14u << 14;
+  orphan[7] = 0x40;
+  orphan[0x1f] = 1;
+  assert(domestic_group_read(&groups, evidence, &received) && received == 1);
+  uint32_t qualifiers[2];
+  assert(dg_qualify(&groups, evidence, received, day_number, qualifiers) == DK_FINISHED);
+  assert(qualifiers[0] == 14 && qualifiers[1] == 11);
+  *(uint16_t*)(orphan + 8) = EDITION - 1;
+  assert(domestic_group_read(&groups, evidence, &received));
+  assert(dg_qualify(&groups, evidence, received, day_number, qualifiers) == DK_ERROR);
+  *(uint16_t*)(orphan + 4) = 370;
+  assert(!domestic_group_read(&groups, evidence, &received));
   assert(VirtualFree((void*)(uintptr_t)g_base, 0, MEM_RELEASE));
   g_base = 0;
-  printf("Scratch native creator, calendar and result path passed with %u-byte match IDs\n", width);
+  printf("Scratch native creator, calendar and group/knockout results passed with %u-byte match IDs\n", width);
 }
 
 static void test_capacity(void)
