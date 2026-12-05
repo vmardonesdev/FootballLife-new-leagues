@@ -28,6 +28,12 @@ function PROCS.fl26_swiss_domestic_owners(v, n)
   for i = 0, n - 1 do PAYLOAD[i + 1] = v[i] end
   return ACCEPTED
 end
+function PROCS.fl26_swiss_domestic_door() error("staged loader called the live door") end
+function PROCS.fl26_join_domestic_guard(callback)
+  assert(callback == nil, "staged loader armed suppression")
+  CALLS[#CALLS + 1] = "probe"
+  return DOOR_READY
+end
 ffi = {
   cdef = function() end,
   cast = function(_, x) return x end,
@@ -36,7 +42,7 @@ ffi = {
     fl26swiss_MultiByteToWideChar = function() return 0 end,
     LoadLibraryA = function() CALLS[#CALLS + 1] = "load"; return true end,
     GetProcAddress = function(_, name) return PROCS[name] end,
-    GetModuleHandleA = function() return 0 end
+    GetModuleHandleA = function(name) if name == "fl26join.dll" then return JOIN_DLL end; return 0 end
   }
 }
 """
@@ -44,28 +50,34 @@ ffi = {
 
 @unittest.skipUnless(luajit21, "requires Lupa with LuaJIT 2.1")
 class DomesticOwnerLoader(unittest.TestCase):
-    def init_world(self, *, owners=None, lines=(), accepted=2, abi=True):
+    def init_world(self, *, owners=None, lines=(), accepted=2, abi=True, join=True, door=True,
+                   guard_abi=True, repeat=1):
         lua = luajit21.LuaRuntime()
         lua.execute(MOCK)
         g = lua.globals()
         g.ACCEPTED = accepted
+        g.JOIN_DLL = "join" if join else None
+        g.DOOR_READY = int(door)
         if not abi:
             g.PROCS.fl26_swiss_domestic_owners = None
+        if not guard_abi:
+            g.PROCS.fl26_join_domestic_guard = None
         module = lua.execute(LOADER.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="domestic-owner-") as root:
             modules = Path(root) / "modules"
             modules.mkdir()
             W.write_world(modules / "fl26world.txt", "Fixture", [], groups=lines, domestic_owners=owners)
-            ok, error = lua.eval("function(init, root) local ok, e = pcall(init, {sider_dir=root}); "
-                                 "return ok, e end")(module.init, root)
+            call = lua.eval("function(init, root) local ok, e = pcall(init, {sider_dir=root}); return ok, e end")
+            for _ in range(repeat):
+                ok, error = call(module.init, root)
         return ok, error, [g.CALLS[i] for i in range(1, len(g.CALLS) + 1)], [
             g.PAYLOAD[i] for i in range(1, len(g.PAYLOAD) + 1)]
 
     def test_serialized_world_declares_before_install_and_cannot_activate(self):
         ok, error, calls, words = self.init_world(owners=CLAIMS, lines=["uefa 68 0 3 67"])
         self.assertFalse(ok)
-        self.assertIn("stock suppression are unavailable", error)
-        self.assertEqual(calls, ["load", "declare"])
+        self.assertIn("replacement execution is unavailable", error)
+        self.assertEqual(calls, ["load", "declare", "probe"])
         self.assertEqual(words, [1, 2, 56, 68, 1, 301, 510, 0])
 
     def test_legacy_does_not_require_new_export(self):
@@ -82,6 +94,23 @@ class DomesticOwnerLoader(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertIn(expected, error)
                 self.assertNotIn("install", calls)
+
+    def test_join_probe_and_repeated_initialization_never_arm_stock_suppression(self):
+        for settings, expected, calls in (
+            ({"join": False}, "matching stock door handoff ABI", ["load", "declare"]),
+            ({"guard_abi": False}, "matching stock door handoff ABI", ["load", "declare"]),
+            ({"door": False}, "stock fixture door is unavailable", ["load", "declare", "probe"]),
+            ({"repeat": 2}, "replacement execution is unavailable", ["load", "declare", "probe"] * 2),
+        ):
+            with self.subTest(settings=settings):
+                ok, error, seen, _ = self.init_world(owners=CLAIMS, **settings)
+                self.assertFalse(ok)
+                self.assertIn(expected, error)
+                self.assertEqual(seen, calls)
+        ok, error, seen, _ = self.init_world(owners={510: CLAIMS[510]}, join=False, accepted=1)
+        self.assertFalse(ok)
+        self.assertIn("replacement execution is unavailable", error)
+        self.assertEqual(seen, ["load", "declare"])
 
     def test_invalid_duplicate_or_conflicting_ownership_fails_before_load(self):
         malformed = (

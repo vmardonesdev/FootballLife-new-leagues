@@ -21927,12 +21927,48 @@ static void sider_site_scan(uint64_t exe_base)
    season state. A fresh process is required to switch worlds after a declaration. */
 #define DOMESTIC_ID_LIMIT 1024
 #define DOMESTIC_STAGED_ONLY 93
+#include "fl26domestic.h"
 static uint16_t g_domestic_owners[DOMESTIC_ID_LIMIT][2];   /* by regulation: cid, suppress stock */
 static int g_domestic_count;
+static uint16_t g_domestic_door_reg;
+static const unsigned char* g_domestic_door_record;
+
+static int domestic_empty_master(const unsigned char* row, uint16_t reg, uint16_t cid)
+{
+  /* Loaded record layout, not CompetitionRegulation.bin. */
+  return row && *(const uint16_t*)row == reg && *(const uint32_t*)(row + 0x80) == cid
+      && *(const uint16_t*)(row + 0x76) == 0xffff && *(const uint32_t*)(row + 0x84) == 3
+      && *(const uint16_t*)(row + 0x2fc) == 0xffff && !(row[0x305] & 1)
+      && !rec_count((void*)row) && !(row[0x30c] & 0x7f)
+      && (!((*(const uint32_t*)(row + 0x300) >> 19) & 0x3f) || *(const uint32_t*)(row + 0x88) == 0xffffffffu);
+}
+
+__declspec(dllexport) int fl26_swiss_domestic_door(uint16_t reg, domestic_record_fn record,
+                                                domestic_matches_fn matches, int confirmed)
+{
+  uint16_t pending_reg = g_domestic_door_reg;
+  const unsigned char* pending = g_domestic_door_record;
+  g_domestic_door_reg = 0;
+  g_domestic_door_record = 0;
+  if (g_base || reg >= DOMESTIC_ID_LIMIT || !g_domestic_owners[reg][1]
+      || !record || !matches || (confirmed && (confirmed != 1 || pending_reg != reg))) return 0;
+  const unsigned char* row = record(reg);
+  if ((confirmed && row != pending) || !domestic_empty_master(row, reg, g_domestic_owners[reg][0])
+      || matches(reg) != 0) return 0;
+  if (!confirmed) {
+    g_domestic_door_reg = reg;
+    g_domestic_door_record = row;
+  }
+  /* Only a synchronous confirmed result is eligible for replacement. There is
+     no registration consumer or season-persistent permission in this slice. */
+  return confirmed ? DOMESTIC_HANDOFF_READY : DOMESTIC_DOOR_REFUSE;
+}
 
 __declspec(dllexport) int fl26_swiss_domestic_owners(const uint16_t* v, int words)
 {
   if (g_base) return -1;                 /* legacy install has already started */
+  g_domestic_door_reg = 0;
+  g_domestic_door_record = 0;            /* reinitialization invalidates any incomplete handoff */
   g_domestic_declared = 1;              /* even an invalid declaration must fail closed */
   if (!v || words < 2 || v[0] != 1 || !v[1] || v[1] >= DOMESTIC_ID_LIMIT
       || words != 2 + 3 * v[1]) return -1;
@@ -21957,7 +21993,7 @@ __declspec(dllexport) int fl26_swiss_domestic_owners(const uint16_t* v, int word
 __declspec(dllexport) int fl26_swiss_install(uint64_t exe_base, const uint16_t* regs, int nregs)
 {
   if (g_domestic_declared) {
-    logf("fl26swiss: advanced domestic cup execution and stock suppression are unavailable");
+    logf("fl26swiss: advanced domestic cup execution is unavailable");
     return DOMESTIC_STAGED_ONLY;
   }
   if (!regs || nregs < 1 || nregs > MAX_REGS) return 9;

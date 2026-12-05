@@ -693,7 +693,21 @@ local function declare_domestic_owners(h, owners)
   end
   local accepted = tonumber(ffi.cast("fl26_swiss_access_t", p)(buf, words))
   if accepted ~= #owners then error("Domestic cups: native registry rejected the ownership contract") end
-  error("Domestic cups: execution and stock suppression are unavailable. Do not load this staged world.")
+  for _, row in ipairs(owners) do
+    if row[3] == 1 then
+      local join = ffi.C.GetModuleHandleA("fl26join.dll")
+      local guard = join ~= nil and ffi.C.GetProcAddress(join, "fl26_join_domestic_guard") or nil
+      if guard == nil or ffi.C.GetProcAddress(h, "fl26_swiss_domestic_door") == nil then
+        error("Domestic cups: matching stock door handoff ABI required")
+      end
+      -- Probe only. An execution contract must be present before attaching a stock-refusal callback.
+      if tonumber(ffi.cast("int (*)(void*)", guard)(nil)) ~= 1 then
+        error("Domestic cups: stock fixture door is unavailable")
+      end
+      break
+    end
+  end
+  error("Domestic cups: replacement execution is unavailable. Do not load this staged world.")
 end
 
 function m.init(ctx)

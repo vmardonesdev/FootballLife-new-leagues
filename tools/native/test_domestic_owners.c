@@ -3,6 +3,88 @@
 #include "fl26swiss.c"
 #include <assert.h>
 
+static unsigned char loaded[0x314], other_record[0x314];
+static const unsigned char* loaded_record = loaded;
+static int loaded_matches;
+static unsigned lookups;
+
+static const unsigned char* fixture_record(uint16_t reg)
+{
+  assert(reg == 68);
+  lookups++;
+  return loaded_record;
+}
+
+static int fixture_matches(uint16_t reg)
+{
+  assert(reg == 68);
+  return loaded_matches;
+}
+
+static int door(uint16_t reg, int confirmed)
+{
+  return fl26_swiss_domestic_door(reg, fixture_record, fixture_matches, confirmed);
+}
+
+static void test_handoff(void)
+{
+  *(uint16_t*)loaded = 68;
+  *(uint32_t*)(loaded + 0x80) = 56;
+  *(uint16_t*)(loaded + 0x76) = 0xffff;
+  *(uint32_t*)(loaded + 0x84) = 3;
+  *(uint16_t*)(loaded + 0x2fc) = 0xffff;
+  assert(!door(69, 0) && !door(510, 0) && lookups == 0);
+  assert(!door(68, 1));                                  /* confirmation without refusal */
+  assert(door(68, 0) == DOMESTIC_DOOR_REFUSE);
+  assert(door(68, 1) == DOMESTIC_HANDOFF_READY && !door(68, 1)); /* synchronous and one-use */
+  assert(door(68, 0) && door(68, 1));                    /* fresh attempt after rollover */
+  assert(door(68, 0) && !door(69, 0) && !door(68, 1));   /* an intervening door invalidates it */
+  memcpy(other_record, loaded, sizeof loaded);
+  assert(door(68, 0));
+  loaded_record = other_record;
+  assert(!door(68, 1));                                 /* loaded object changed */
+  loaded_record = NULL;
+  assert(!door(68, 0));
+  loaded_record = loaded;
+  *(uint32_t*)(loaded + 0x80) = 55;
+  assert(!door(68, 0));
+  *(uint32_t*)(loaded + 0x80) = 56;
+  *(uint16_t*)loaded = 67;
+  assert(!door(68, 0));
+  *(uint16_t*)loaded = 68;
+  loaded[0x76] = 68;
+  assert(!door(68, 0));                                 /* replica */
+  loaded[0x76] = 0xff;
+  loaded[0x84] = 2;
+  assert(!door(68, 0));                                 /* non-knockout */
+  loaded[0x84] = 3;
+  loaded[0x30c] = 32;
+  assert(!door(68, 0));                                 /* staged-empty marker missing */
+  loaded[0x30c] = 0;
+  loaded[0x30a] = 4;
+  assert(!door(68, 0));                                 /* entrants already listed */
+  loaded[0x30a] = 0;
+  loaded[0x305] = 1;
+  assert(!door(68, 0));                                 /* season flag */
+  loaded[0x305] = 0;
+  loaded[0x302] = 8;
+  assert(!door(68, 0));                                 /* existing fixture index */
+  loaded[0x302] = 0;
+  *(uint16_t*)(loaded + 0x2fc) = 2027;
+  assert(!door(68, 0));                                 /* season already entered */
+  *(uint16_t*)(loaded + 0x2fc) = 0xffff;
+  loaded_matches = -1;
+  assert(!door(68, 0));                                 /* unavailable match table */
+  loaded_matches = 1;
+  assert(!door(68, 0));                                 /* already has matches */
+  loaded_matches = 0;
+  assert(door(68, 0));
+  loaded_matches = 1;
+  assert(!door(68, 1));                                 /* recheck before handoff */
+  loaded_matches = 0;
+  assert(door(68, 0) && door(68, 1));
+}
+
 int main(int argc, char** argv)
 {
   const uint16_t claims[] = {1, 2, 56, 68, 1, 301, 510, 0};
@@ -37,6 +119,9 @@ int main(int argc, char** argv)
     g_native_uefa = !strcmp(argv[1], "fl27");
     assert(fl26_swiss_install(0, NULL, 0) == 9);   /* legacy preflight unchanged */
     assert(fl26_swiss_domestic_owners(claims, 8) == 2);
+    test_handoff();
+    assert(door(68, 0) == DOMESTIC_DOOR_REFUSE);
+    assert(fl26_swiss_domestic_owners(claims, 8) == 2 && !door(68, 1));
     assert(g_domestic_owners[68][0] == 56 && g_domestic_owners[68][1] == 1);
     assert(g_domestic_owners[510][0] == 301 && g_domestic_owners[510][1] == 0);
     assert(!g_domestic_owners[69][0]);            /* untouched stock */

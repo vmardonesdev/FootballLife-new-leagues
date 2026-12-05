@@ -41,6 +41,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include "fl26domestic.h"
 
 #define JOIN_RVA 0x1343bf0   /* register_all(ctx, vec_u16* comps) -- the real season list */
 #define REG_RVA  0x158f420   /* enter_season(u16 compid, u8 create, u8 flag) -> bool       */
@@ -94,6 +95,8 @@ unsigned char*            g_tramp_join = 0;   /* referenced by the naked stubs *
 unsigned char*            g_tramp_reg  = 0;
 unsigned char*            g_tramp_bld  = 0;
 unsigned char*            g_tramp_door = 0;
+static domestic_door_fn   g_domestic_door;
+static int                g_door_ready;
 unsigned char*            g_tramp_set  = 0;
 unsigned char*            g_tramp_close = 0;
 static char               g_path[520];      /* text file the log is mirrored to, "" = none */
@@ -951,6 +954,8 @@ static void free_stale_rounds(uint16_t cid)
 int door_pre(uint64_t id, uint64_t ret)
 {
   uint16_t cid = (uint16_t)id;
+  if (g_domestic_door && g_domestic_door(cid, find_record, league_matches, 0) == DOMESTIC_DOOR_REFUSE)
+    return 2;                       /* claimed knockout, handled by the refusal branch */
   free_stale_rounds(cid);
   /* B333: a calendar cup's clubs go in before its door, not after: the entry draws the rounds
      from the list it finds, and clubs given after a YES stood in the draw with no match played
@@ -979,6 +984,22 @@ int door_pre(uint64_t id, uint64_t ret)
     logf("door(%u) refused by us: a January-December league, it joins on day 41", cid);
   else
     logf("door(%u) refused by us: the builder asked at creation; it enters via register_all instead", cid);
+  return 1;
+}
+
+void door_domestic_confirm(uint16_t reg)
+{
+  if (g_domestic_door(reg, find_record, league_matches, 1) == DOMESTIC_HANDOFF_READY)
+    logf("door(%u): stock fixture entry refused for the staged domestic replacement", reg);
+  else
+    logf("door(%u): stock fixture entry refused, replacement handoff rejected", reg);
+}
+
+/* NULL probes the existing door without attaching anything. Never replace an attached owner. */
+__declspec(dllexport) int fl26_join_domestic_guard(domestic_door_fn guard)
+{
+  if (!g_door_ready || (guard && g_domestic_door && g_domestic_door != guard)) return 0;
+  if (guard) g_domestic_door = guard;
   return 1;
 }
 
@@ -1169,6 +1190,8 @@ __attribute__((naked)) void door_handler(void)
     "movzx %si, %ecx\n"
     "mov  0x48(%rsp), %rdx\n"   /* our return address = the door's caller (4 pushes + 0x28) */
     "call door_pre\n"
+    "cmp $2, %eax\n"
+    "je 3f\n"
     "test %eax, %eax\n"
     "jnz  1f\n"
     "mov  %rdi, %rcx\n"
@@ -1181,6 +1204,9 @@ __attribute__((naked)) void door_handler(void)
     "call door_post\n"
     "mov  %rbx, %rax\n"
     "jmp  2f\n"
+    "3:\n"
+    "movzx %si, %ecx\n"
+    "call door_domestic_confirm\n"
     "1:\n"
     "xor  %eax, %eax\n"   /* refused: the door's own 'no' */
     "2:\n"
@@ -2243,6 +2269,7 @@ __declspec(dllexport) int fl26_join_install(uint64_t exe_base, uint64_t cave_add
   logf("fl26join: hooks live (register_all %llx, enter_season %llx, builder %llx, door %llx), %d competition ids",
        (unsigned long long)(exe_base + JOIN_RVA), (unsigned long long)(exe_base + REG_RVA),
        (unsigned long long)(exe_base + BLD_RVA), (unsigned long long)(exe_base + DOOR_RVA), nids);
+  g_door_ready = 1;
   return 0;
 }
 
