@@ -40,9 +40,13 @@ def cup_removal_problem(recipe, key, *, removing=(), leagues=None, reassigning=F
                            for rows in (access.get(field) or {}).values() for row in rows)
                     or any(reference in rows for rows in (access.get("sources") or {}).values())):
                 return _("Reassign the National Cup Winner places in Continental Qualification before removing this cup.")
-            below = {row["name"] for row in recipe.get("leagues", ()) if row.get("above") == host}
-            if any(row.get("above") in below and row.get("cup_join") for row in recipe.get("leagues", ())):
-                return _("Remove the lower division's National Cup entry setting before removing this cup.")
+            if not reassigning:
+                from .cup_removal import participation_cleanup
+                try:
+                    if participation_cleanup({row["name"]: row for row in recipe.get("leagues", ())}, {host}):
+                        return _("Remove this cup in Domestic Cups to review its lower-division entries.")
+                except CupConflict as exc:
+                    return str(exc)
         if (league.get("cinematics") or {}).get("cup" if role == 0 else "super_cup"):
             return _("Clear this cup's cinematics in the league settings before removing it.")
     return ""

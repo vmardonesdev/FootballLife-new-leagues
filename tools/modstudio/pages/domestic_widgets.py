@@ -297,6 +297,33 @@ class AssociatedDivisionDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class FormatSwitchDialog(Dialog):
+    def __init__(self, parent, competition, advanced):
+        title = "Switch to Advanced format?" if advanced else "Restore Classic format?"
+        super().__init__(parent, title)
+        self.setObjectName("adddialog")
+        self.form.addRow(QLabel(_(title), objectName="section"))
+        self.form.addRow(QLabel(competition, objectName="cardtitle", textFormat=Qt.PlainText, wordWrap=True))
+        self.form.addRow(hint(_("Keeps the competition identity, name, logo and qualification references.")))
+        if advanced:
+            self.form.addRow(hint(_("Review the proposed divisions, round rules and dates in the Advanced plan. The retained Classic configuration can be restored later.")))
+            self.form.addRow(QLabel(_("Planning only · Build is blocked while Advanced is enabled."), objectName="section"))
+        else:
+            self.form.addRow(hint(_("Reinstates the retained Classic participants, rules and dates. Applying this change discards this cup's Advanced plan, including custom groups, draw settings and dates.")))
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        confirm = buttons.button(QDialogButtonBox.Ok)
+        confirm.setText(_("Switch to Advanced") if advanced else _("Restore Classic"))
+        confirm.setObjectName("primary")
+        confirm.setAutoDefault(False)
+        buttons.button(QDialogButtonBox.Cancel).setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.add_buttons(buttons)
+        self.body.setMaximumWidth(470)
+        self.setMinimumWidth(440)
+        self.fit()
+
+
 class AddCupDialog(Dialog):
     TYPES = (("national", "National Cup", "Primary domestic cup."),
              ("league", "League Cup", "Additional cup for domestic divisions."),

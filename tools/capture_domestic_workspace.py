@@ -77,7 +77,7 @@ def main():
             from modstudio import app as A
             with patch.object(A, "APPDIR", folder), patch.object(A, "SETTINGS", str(settings)), \
                     patch.object(A, "guess_folders", return_value=[]), patch.object(A.Main, "update_running"), \
-                    patch.object(D, "is_27", return_value=True):
+                    patch.object(D, "is_27", return_value=True), patch.object(builder, "is_27", return_value=True):
                 window = A.Main()
                 B.FL27 = True
                 B.CLUBS_MIN = B.CLUBS_MIN_FL27
@@ -189,7 +189,8 @@ def main():
                 verify_fa_transitions(page, window, args.output, args.imported_artwork)
                 editor.tree.setCurrentItem(editor.items[("original", 56)])
                 if not editor.opt_in.currentData():
-                    editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
+                    with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
+                        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
                 editor.mode.choices["flexible"].setChecked(True)
                 editor.tabs.setCurrentIndex(0)
                 for method in ("seeded", "shuffle", "regional"):
@@ -242,11 +243,21 @@ def capture_management(window, page, project, output):
     editor = page.domestic_section["editor"]
     key = ("ours", "Fiji Premier League", 0)
     editor.tree.setCurrentItem(editor.items[key])
-    with patch.object(D, "ask", return_value=True):
+    def inspect_confirmation(dialog, expected_mode, filename, accepted):
+        assert editor.opt_in.currentData() is expected_mode
+        dialog.show()
+        capture(window, output / filename, dialog)
+        return accepted
+
+    with patch.object(D.FormatSwitchDialog, "exec", lambda dialog: inspect_confirmation(
+            dialog, False, "switch-to-advanced.png", 1)):
         editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
     settle(editor)
     assert editor._active.key == key and editor.opt_in.currentData()
     capture(window, output / "classic-owner-advanced-planning.png")
+    with patch.object(D.FormatSwitchDialog, "exec", lambda dialog: inspect_confirmation(
+            dialog, True, "restore-classic.png", 0)):
+        editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
     page.apply_button.click()
     QTest.qWait(80)
     editor = page.domestic_section["editor"]
@@ -257,6 +268,17 @@ def capture_management(window, page, project, output):
     league_dialog.show()
     capture(window, output / "league-editor-domestic-relationships.png", league_dialog)
     league_dialog.close()
+    empty_league = {"name": "No Cup Fixture", "country": "Fiji", "clubs": 8, "legs": 2}
+    project.recipe["leagues"].append(empty_league)
+    no_cups = builder.LeagueDialog(window, project, empty_league)
+    no_cups.navigation.setCurrentRow(no_cups.CUPS)
+    no_cups.fit()
+    no_cups.show()
+    capture(window, output / "league-editor-no-cups.png", no_cups)
+    no_cups.close()
+    second = {"name": "Fixture Second Division", "above": league["name"], "clubs": 8}
+    third = {"name": "Fixture Third Division", "above": second["name"], "clubs": 8, "cup_join": True}
+    project.recipe["leagues"].extend((second, third))
     before = league.get("europe")
     league["europe"] = [[1, 14], [0, 14]]
     review = D.RemoveCupsDialog(editor)
@@ -275,7 +297,23 @@ def capture_management(window, page, project, output):
     else:
         league["europe"] = before
     review.close()
+    league.update(clubs=14, season="calendar",
+                  apertura={"playoff": 8, "playoff_format": "groups", "grand_final": True},
+                  calendar_days={"cup": [65, 107, 149, 191, 233, 275, 317], "supercup": [27]})
     project.recipe["advanced_domestic_cups"] = []
+    retained = builder.LeagueDialog(window, project, league)
+    retained.navigation.setCurrentRow(retained.CUPS)
+    retained.fit()
+    retained.show()
+    capture(window, output / "league-editor-retained-classic.png", retained)
+    retained.close()
+    second["country"] = third["country"] = league["country"]
+    lower = builder.LeagueDialog(window, project, third)
+    lower.navigation.setCurrentRow(lower.CUPS)
+    lower.fit()
+    lower.show()
+    capture(window, output / "league-editor-lower-division-entry.png", lower)
+    lower.close()
     countries = project.countries[:18]
     project.recipe["leagues"] += [dict(name=f"Review League {i + 1}", country=countries[i % len(countries)],
                                        clubs=12, legs=2, league_cup=True) for i in range(60)]
@@ -330,7 +368,7 @@ def verify_fa_transitions(page, window, output, artwork):
         for division in editor.divisions:
             if division.country == "England" and division.cid:
                 cache.images[division.cid] = QPixmap(str(artwork))
-    with patch.object(D.league_artwork, "for_game", return_value=cache), patch.object(D, "ask", return_value=True):
+    with patch.object(D.league_artwork, "for_game", return_value=cache), patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
         editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         editor.tabs.setCurrentIndex(1)
         settle(editor)

@@ -2,12 +2,12 @@
 from dataclasses import dataclass
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QHeaderView, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout
 
 from .. import league_artwork, qualification_data as Q
 from ..i18n import _
 from ..ui import hint, row
-from .domestic import CUP_NAMES, domestic_catalog
+from .domestic import CUP_NAMES, CUP_TAGS, domestic_catalog
 from .builder import pixmap, world_copy
 
 
@@ -54,7 +54,8 @@ def league_cup_links(project, league):
                 if distance and (kind == "super" or distance == 2 and (kind != "national" or not league.get("cup_join"))):
                     continue
                 relation = (_("League champion qualifies") if kind == "super" else
-                            _("Linked division · Classic field rules apply") if distance else _("Associated division"))
+                            _("National Cup entry enabled") if distance == 2 else
+                            _("Linked division") if distance else _("Associated division"))
             result.append(LeagueCupLink(("ours", owner["name"], role),
                                         owner.get(field + "_name") or f"{owner['name']} {_(CUP_NAMES[kind] if kind != 'national' else 'Cup')}",
                                         kind, "Advanced" if request else "Classic", relation, owner.get(field + "_logo") or ""))
@@ -99,12 +100,12 @@ def league_cup_links(project, league):
         if not parent and division and slot and slot.get("league_cup", True) and key not in attached_keys and not any(
                 r.get("classic") == {"source": "game", "host": reg} for r in requests):
             result.append(LeagueCupLink(key, slot.get("name") or f"{division.name} {_('League Cup')}",
-                                        "league", "Classic", _("Linked division · Classic field rules apply"),
+                                        "league", "Classic", _("Linked division"),
                                         slot.get("logo") or ""))
         for cup in originals:
             if cup.key not in attached_keys and cup.kind == "national" and ("original", reg) in cup.stock_sources:
                 result.append(LeagueCupLink(cup.key, cup.title, cup.kind, "Classic",
-                                            _("Linked division · Stock expansion rules apply"), cid=cup.cid))
+                                            _("Stock cup expansion"), cid=cup.cid))
     return result
 
 
@@ -117,14 +118,14 @@ class LeagueDomesticLinks(QFrame):
         layout.setContentsMargins(10, 8, 10, 8)
         layout.addWidget(QLabel(_("Domestic competition relationships"), objectName="section"))
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels([_("Competition"), _("Relationship")])
+        self.tree.setHeaderLabels([_("Competition"), _("Relationship"), ""])
         self.tree.setIconSize(QSize(28, 28))
         self.tree.setMaximumHeight(176)
         self.tree.setWordWrap(True)
         layout.addWidget(self.tree)
         self.note = hint("")
         self.button = QPushButton(_("Open Domestic Cups"))
-        self.button.clicked.connect(self.open_workspace)
+        self.button.clicked.connect(lambda: self.open_workspace())
         layout.addWidget(self.note)
         layout.addWidget(row(self.button))
         self.loaded = None
@@ -145,30 +146,34 @@ class LeagueDomesticLinks(QFrame):
         cache = league_artwork.for_game(getattr(self.project.app, "game", None))
         for link in links:
             origin = _("Original") if link.key[0] == "original" else _("Ours")
-            metadata = " · ".join((_(CUP_NAMES[link.kind]), origin, _(link.mode)))
-            item = QTreeWidgetItem(self.tree, [link.name, f"{metadata}\n{link.relation}"])
+            metadata = " · ".join((CUP_TAGS[link.kind], origin, _(link.mode)))
+            item = QTreeWidgetItem(self.tree, [link.name, f"{metadata}\n{link.relation}", ""])
             item.setSizeHint(0, QSize(0, 47))
             item.setToolTip(0, link.name)
-            item.setToolTip(1, item.text(1))
+            item.setToolTip(1, _(CUP_NAMES[link.kind]) + "\n" + item.text(1))
+            edit = QPushButton(_("Edit Cup"))
+            edit.clicked.connect(lambda _checked=False, key=link.key: self.open_workspace(key))
+            self.tree.setItemWidget(item, 2, edit)
             item.setData(0, Qt.UserRole, link.key)
             if (art := pixmap(link.logo, 28) or pixmap(world_copy(self.project, link.logo), 28)
                     or (cache.preview(link.cid, 28) if cache and link.cid else None)):
                 item.setIcon(0, QIcon(art))
         self.tree.setVisible(bool(links))
         self.tree.setFixedHeight(min(176, 39 + 47 * len(links)))
-        self.tree.setColumnWidth(0, 205)
-        self.note.setText(_("Saved cup relationships. Manage competition format and removal in Domestic Cups.") if links else
-                          _("This league has no recorded domestic cup relationships."))
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.tree.setColumnWidth(2, 87)
+        self.note.setText(_("Manage cup details in Domestic Cups. League-specific settings remain below.") if links else
+                          _("This league has no domestic cup relationships yet. Open Domestic Cups to find or create a cup."))
 
-    def open_workspace(self):
+    def open_workspace(self, key=None):
         from PySide6.QtCore import QTimer
 
         dialog = self.dialog
         if dialog.editor_values() != dialog.initial_values:
             self.note.setText(_("Save or discard the league edits before opening Domestic Cups."))
             return
-        item = self.tree.currentItem()
-        key = item.data(0, Qt.UserRole) if item else None
         app = dialog.app
 
         def show():

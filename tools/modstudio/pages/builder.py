@@ -2115,10 +2115,13 @@ class LeagueDialog(Dialog):
         # Each form only aligns the labels and fields within its own cup.
         self.cup_forms = []
         self.domestic_links = None
+        self.manage_cups_in_workspace = league is not None and project.league(L["name"]) is not None
         if league is not None:
             from .domestic_links import LeagueDomesticLinks
             self.domestic_links = LeagueDomesticLinks(self)
             cups.addWidget(self.domestic_links)
+        if not self.manage_cups_in_workspace:
+            cups.addWidget(hint(_("Save the league to manage its cups in Cups → Domestic. Initial Classic settings can be set here.")))
         national = self.add_cup_form(cups)
         self.national_heading = self.heading(national, "National cup")
         self.national_admin = hint(_("The top division manages the national cup. Original game cups are managed by the game."))
@@ -2244,6 +2247,8 @@ class LeagueDialog(Dialog):
             field = LeagueLogoField(self.logo_paths, key, project)
             duplicate = LeagueLogoField(self.logo_paths, key, project)
             appearance.addRow(_(label), field)
+            if self.manage_cups_in_workspace and attr in ("cup_logo", "supercup_logo", "lcup_logo"):
+                appearance.setRowVisible(field, False)
             if attr == "po_logo":
                 duplicate.empty = "Default"
                 duplicate.show_it(notify=False)
@@ -3367,12 +3372,13 @@ class LeagueDialog(Dialog):
         self.lcup.setEnabled(top)
         self.cup_join.setEnabled(joins)
         self.trophy.setEnabled(third)
+        manage_here = not self.manage_cups_in_workspace
         for widgets, visible in (
-            ((self.national_heading,), self.playable()),
-            ((self.national_admin,), self.playable() and not top),
+            ((self.national_heading,), self.playable() and manage_here),
+            ((self.national_admin,), self.playable() and not top and manage_here),
             ((self.cup, self.national_note, self.supercup_heading, self.supercup, self.supercup_note,
-              self.lcup_heading, self.lcup, self.lcup_note), top),
-            ((self.supercup_dependency,), top and not self.cup.isChecked()),
+              self.lcup_heading, self.lcup, self.lcup_note), top and manage_here),
+            ((self.supercup_dependency,), top and not self.cup.isChecked() and manage_here),
             ((self.trophy_heading, self.trophy, self.trophy_note), third),
             ((self.fl27_note,), self.playable() and not self.fl27),
             ((self.cups_note,), not self.playable()),
@@ -3381,7 +3387,8 @@ class LeagueDialog(Dialog):
                 self.cup_form(widget).setRowVisible(widget, visible)
         for button, field in ((self.cup, self.cup_name), (self.supercup, self.supercup_name),
                               (self.lcup, self.lcup_name), (self.trophy, self.trophy_name)):
-            self.cup_form(field).setRowVisible(field, button.isEnabled() and button.isChecked())
+            self.cup_form(field).setRowVisible(field, button.isEnabled() and button.isChecked() and
+                                              (manage_here or button is self.trophy))
         self.cup_join.setVisible(joins)
         self.lcup_days.setVisible(top and self.fl27 and self.lcup.isChecked())
         self.trophy_days.setVisible(third and self.trophy.isChecked())
@@ -3428,7 +3435,8 @@ class LeagueDialog(Dialog):
                     self.promotion_logo_panel.setVisible(bool(active))
                     self.playoff_controls.setVisible(lower or bool(active))
                 else:
-                    self.competition_logo_forms[duplicate].setRowVisible(duplicate, contextual)
+                    self.competition_logo_forms[duplicate].setRowVisible(
+                        duplicate, contextual and (not self.manage_cups_in_workspace or field is self.trophy_logo))
         self.update_configuration()
 
     def formation_state(self, *_args):
@@ -3567,7 +3575,8 @@ class LeagueDialog(Dialog):
              _("Enable both the national cup and super cup to set super cup dates.")),
         ):
             editor.set_phases(phases, reason if enabled else cup_note)
-            editor.setVisible(top or bool(editor.saved_overrides()))
+            editor.setVisible(bool(editor.saved_overrides()) or
+                              (top and (not self.manage_cups_in_workspace or applicable and enabled)))
         self.ap_regular_note.setText(
             _("February to December requires one meeting per opponent, two play-off groups of four and a grand final.")
             if calendar else _("FL26 supports one meeting per opponent in each tournament.") if not self.fl27 else "")

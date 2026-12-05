@@ -6,6 +6,25 @@ from ..i18n import _
 from .cup_editors import CupConflict
 
 
+def participation_cleanup(leagues, hosts):
+    """Resolve the unambiguous named recipe chain used by Classic National Cups."""
+    children = {}
+    for league in leagues.values():
+        if not league.get("exhibition") and not league.get("others"):
+            children.setdefault(league.get("above"), []).append(league)
+    cleanup = []
+    for host in sorted(hosts):
+        second = children.get(host, ())
+        third = [child for parent in second for child in children.get(parent["name"], ())]
+        joining = [child for child in third if child.get("cup_join")]
+        if not joining:
+            continue
+        if len(second) != 1 or len(third) != 1 or leagues.get(host, {}).get("above"):
+            raise CupConflict(_("%s: parallel or conflicting division links make National Cup participation ambiguous.") % host)
+        cleanup.append((host, joining[0]["name"]))
+    return tuple(cleanup)
+
+
 def qualification_reassignments(project, recipe, hosts):
     changes, moves = {}, []
     leagues = {league["name"]: league for league in recipe.get("leagues", ())}

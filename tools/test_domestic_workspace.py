@@ -134,11 +134,12 @@ def run():
         ok("an incomplete pending National Cup retains its country and blocks duplicate creation",
            editor.create_competition("Fiji", "national", "Duplicate Fiji fixture") is None
            and editor.draft()["added_countries"][pending] == "Fiji")
-        with patch.object(D, "ask", return_value=True):
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
             editor.remove_competition()
         editor._timer.stop()
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
-        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         ok("validation status lives in the overview and checking starts automatically",
            editor.overview.isAncestorOf(editor.validation_status)
            and not hasattr(editor, "check") and editor._timer.isActive())
@@ -287,7 +288,7 @@ def run():
         editor = section["editor"]
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         editor.set_identity("name", "Copa Chile Revised")
-        with patch.object(D, "ask", return_value=True):
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
             editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
         editor.tree.setCurrentItem(editor.items[("advanced", added)])
         with patch.object(D.RemoveCupsDialog, "exec", lambda dialog: int(dialog.confirm.isEnabled())):
@@ -357,7 +358,8 @@ def transitions():
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         ok("original advanced tabs are disabled and explain how to enable them",
            all(not editor.tabs.isTabEnabled(i) and "Enable advanced" in editor.tabs.tabToolTip(i) for i in (1, 2, 3)))
-        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         editor.set_field("divisions", [{"original": 67}])
         complete(editor, queued)
         editor.tabs.setCurrentIndex(1)
@@ -378,16 +380,16 @@ def transitions():
            and "16 enter: Liga de Primera" in editor.flow.signature[0][2:])
         editor.check_plan()
         ok("identical verified staggered request reuses the checked result", not queued)
-        with patch.object(D, "ask", return_value=False):
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=False):
             editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
         ok("cancel restores the checkbox and keeps the advanced draft", editor.opt_in.currentData()
            and editor.requests[ORIGINAL.code]["divisions"] == [{"original": 67, "entry_round": 1}])
         editor.set_field("draw", {"method": "shuffle", "seed": 42})
         editor.check_plan()
         work, done = queued.pop()
-        with patch.object(D, "ask", return_value=True):
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
             editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
-        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         editor.tabs.setCurrentIndex(1)
         done(work(None))
         ok("pending obsolete result cannot replace the re-enabled draft or its logos",
@@ -527,21 +529,23 @@ def bulk_cup_removal():
         alpha = app.project.recipe["leagues"][0]
         app.project.confeds["Chile"] = 4
         app.project.confeds["Fiji"] = 7
-        alpha["country"] = "Chile"
+        alpha.update(country="Chile", cup_name="Norwegian Cup")
+        app.project.recipe["leagues"].append({"name": "Second Division", "above": "Lower", "clubs": 12,
+                                               "cup_join": True, "future": "keep"})
         app.project.recipe["leagues"].append({"name": "Fiji Premier", "country": "Fiji", "clubs": 12, "cup": True})
         app.project._forget()
         app.project.changed.emit()
         QTest.qWait(35)
         editor = page.domestic_section["editor"]
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
-        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         editor._timer.stop()
         national, supercup = ("ours", "Alpha", 0), ("ours", "Alpha", 1)
         game, fiji = ("game", 1, 0), ("ours", "Fiji Premier", 0)
         dialog = D.RemoveCupsDialog(editor)
         ok("selector shows Original/Ours and NC/LC/SC without changing customized original ownership",
-           [editor.items[key].text(1) for key in (ORIGINAL.key, game, SUPER.key)] == ["NC", "LC", "SC"]
-           and [editor.items[key].text(2) for key in (ORIGINAL.key, game)] == ["Original", "Ours"]
+           [editor.items[key].text(1) for key in (ORIGINAL.key, game, SUPER.key)] == ["NC · game", "LC · ours", "SC · game"]
            and ORIGINAL.key not in dialog.league_rows
            and dialog.league_rows[game].parent().parent() is not dialog.league_rows[fiji].parent().parent())
         country = dialog.league_rows[national].parent()
@@ -554,7 +558,7 @@ def bulk_cup_removal():
         ok("Select All includes hidden cups and completes country selection",
            {national, supercup, game, fiji} <= dialog.selected and country.checkState(0) == D.Qt.Checked)
         dialog.close()
-        with patch.object(D, "ask", return_value=True):
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
             editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
         editor._timer.stop()
         batch = {national, supercup, game, fiji}
@@ -580,13 +584,20 @@ def bulk_cup_removal():
            app.project.recipe["game_cups"] == before["game_cups"] and alpha["cup"]
            and "cinematics" in page.domestic_section["message"].text())
         alpha.pop("cinematics")
+        third = app.project.recipe["leagues"][-2]
+        third["cup_join"] = False
+        page.apply_button.click()
+        ok("a changed lower-division entry invalidates the staged Norwegian Cup review",
+           alpha["cup"] and "Removal dependencies changed" in page.domestic_section["message"].text())
+        third["cup_join"] = True
         page.apply_button.click()
         QTest.qWait(35)
         after = deepcopy(app.project.recipe)
         ok("one Apply removes a National Cup with its selected Super Cup and all other selections",
            not after["leagues"][0].get("cup") and not after["leagues"][0].get("supercup")
            and after["game_cups"][0].get("league_cup") is False
-           and not after["leagues"][-1].get("cup"))
+           and not after["leagues"][-1].get("cup")
+           and after["leagues"][-2] == {"name": "Second Division", "above": "Lower", "clubs": 12, "future": "keep"})
         ok("one Undo and Redo restore the entire batch", app.project.undo() and app.project.recipe == before
            and app.project.redo() and app.project.recipe == after)
         page.close()
@@ -609,25 +620,35 @@ def conversion_and_reassignment():
         app, page, editor = controls(True)
         league = app.project.recipe["leagues"][0]
         league["europe"] = [[1, 0], [2, 2], [0, 2]]
+        app.project.recipe["leagues"].append({"name": "Norwegian lower tier", "above": "Lower", "clubs": 12, "cup_join": True})
         saved = deepcopy(app.project.recipe)
         app.project._forget()
         key, supercup = ("ours", "Alpha", 0), ("ours", "Alpha", 1)
         editor.tree.setCurrentItem(editor.items[key])
-        with patch.object(D, "ask", return_value=True):
+        def cancel_switch(active, enabled):
+            assert enabled and active.opt_in.currentData() is False
+            assert "Classic format" in active.heading_details.text()
+            return False
+
+        with patch.object(D.DomesticEditor, "confirm_format_switch", cancel_switch):
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
+        ok("cancelling conversion keeps selector, header and recipe Classic",
+           editor.opt_in.currentData() is False and not editor.requests and app.project.recipe == saved)
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
             editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         complete(editor, queued)
         ok("Classic to Advanced keeps a single Ours leaf, name, required references and usable preview",
            editor._active.key == key and editor._active.title == "Old cup" and metric(editor, 0) == "12"
-           and editor.items[key].text(2) == "Ours" and app.project.recipe == saved)
+           and editor.items[key].text(1) == "NC · ours" and app.project.recipe == saved)
         page.apply_button.click()
         QTest.qWait(35)
         saved_plan = deepcopy(app.project.recipe["advanced_domestic_cups"])
         editor = page.domestic_section["editor"]
         editor.tree.setCurrentItem(editor.items[key])
-        with patch.object(D, "ask", return_value=False):
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=False):
             editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
         ok("cancelling a lossy restore keeps the existing Advanced plan", editor.opt_in.currentData() and editor.requests)
-        with patch.object(D, "ask", return_value=True):
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
             editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
         complete(editor, queued)
         page.apply_button.click()
@@ -642,15 +663,17 @@ def conversion_and_reassignment():
         links = league_dialog.domestic_links
         ok("League Editor shows one shared relationship row for the National Cup and its Super Cup",
            links.tree.topLevelItemCount() == 2 and "Classic" in links.tree.topLevelItem(0).text(1))
-        links.tree.setCurrentItem(links.tree.topLevelItem(0))
+        edit = links.tree.itemWidget(links.tree.topLevelItem(0), 2)
+        ok("saved cup management controls are hidden in Edit League", league_dialog.cup.isHidden()
+           and league_dialog.cup_name.isHidden() and league_dialog.cup_logo.isHidden())
         with patch.object(page, "show_domestic") as navigate:
             original_name = league_dialog.name.text()
             league_dialog.name.setText("Unsaved")
-            links.button.click()
+            edit.click()
             ok("navigation retains an unsaved league edit instead of discarding it",
                "Save or discard" in links.note.text() and not navigate.called)
             league_dialog.name.setText(original_name)
-            links.button.click()
+            edit.click()
             QTest.qWait(30)
             navigate.assert_called_once_with(competition=key)
         dialog = D.RemoveCupsDialog(editor)
@@ -658,6 +681,7 @@ def conversion_and_reassignment():
         dialog.show_review()
         ok("review includes the actual dependent Super Cup and preserves qualification before confirmation",
            dialog.reviewed[0] == {key, supercup} and dialog.effects.topLevelItem(0).text(2) == "Position 3"
+           and dialog.effects.topLevelItem(1).text(0) == "Norwegian lower tier"
            and app.project.recipe == saved)
         app.project.recipe["leagues"][0]["europe"].insert(2, [3, 1])
         dialog.accept()
@@ -671,7 +695,8 @@ def conversion_and_reassignment():
         outcome = deepcopy(app.project.recipe)
         league = outcome["leagues"][0]
         ok("one Apply removes both cups and keeps every continental place",
-           not league.get("cup") and not league.get("supercup") and league["europe"] == [[1, 0], [2, 2], [3, 2]])
+           not league.get("cup") and not league.get("supercup") and league["europe"] == [[1, 0], [2, 2], [3, 2]]
+           and "cup_join" not in outcome["leagues"][-1])
         ok("one Undo and Redo restore both cups and the complete qualification patch",
            app.project.undo() and app.project.recipe == saved and app.project.redo() and app.project.recipe == outcome)
         dialog.close()
@@ -691,7 +716,8 @@ def bulk_round_rules():
             patch.object(D, "competition_preview", side_effect=large_preview) as build:
         app, page, editor = controls(True)
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
-        editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
+        with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
+            editor.opt_in.setCurrentIndex(editor.opt_in.findData(True))
         ok("edited plan automatically enters checking state before the worker runs",
            editor.validation_status.text() == "Checking plan" and editor._timer.isActive())
         QTest.qWait(550)

@@ -26,12 +26,12 @@ from ..i18n import _
 from ..league_order import CONTINENTS, LeagueOrder
 from ..pickers import country_text, search_text
 from ..project import is_27
-from ..ui import ask, error, hint, pick_file, row, run_job
+from ..ui import error, hint, pick_file, row, run_job
 from .builder import PictureField, pixmap, world_copy
 from .cup_editors import CupConflict, GameCupsEditor, OurCupsEditor, cup_removal_problem
 from .remove_cups import RemoveCupsDialog
-from .cup_removal import qualification_reassignments
-from .domestic_widgets import (BEST_PLACED_HELP, DIVISION_DETAIL, AddCupDialog, ClubSelection, CupDate, CupFlow, CupMetrics, FormatPicker, RoundRuleEditor, choice,
+from .cup_removal import participation_cleanup, qualification_reassignments
+from .domestic_widgets import (BEST_PLACED_HELP, DIVISION_DETAIL, AddCupDialog, ClubSelection, CupDate, CupFlow, CupMetrics, FormatPicker, FormatSwitchDialog, RoundRuleEditor, choice,
                                format_capacity, round_name, facts_grid)
 
 
@@ -267,13 +267,12 @@ class DomesticEditor(QWidget):
         nav.addWidget(self.search)
         self.tree = QTreeWidget(headerHidden=True, rootIsDecorated=True, uniformRowHeights=True)
         self.tree.setIconSize(QSize(22, 20))
-        self.tree.setColumnCount(3)
+        self.tree.setColumnCount(2)
         header = self.tree.header()
         header.setStretchLastSection(False)
         header.setMinimumSectionSize(22)
         header.setSectionResizeMode(0, QHeaderView.Stretch)
-        for column in (1, 2):
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tree.setTextElideMode(Qt.ElideRight)
         self.tree.currentItemChanged.connect(self.select)
         nav.addWidget(self.tree, 1)
@@ -448,13 +447,12 @@ class DomesticEditor(QWidget):
                     countries[group] = QTreeWidgetItem(branches[conf], [_(country or "Country unavailable")])
                 kind = self.competition_kind(entry)
                 original = entry.key[0] == "original"
-                origin = _("Original") if original else _("Ours")
-                item = QTreeWidgetItem(countries[group], [entry.title, CUP_TAGS.get(kind, "—"), origin])
-                for column in (1, 2):
-                    item.setTextAlignment(column, Qt.AlignCenter)
-                    item.setForeground(column, QColor(theme.SUBTLE))
-                item.setToolTip(1, _(CUP_NAMES.get(kind, "Domestic Cup")))
-                item.setToolTip(2, _("Shipped game competition") if original else _("Added or generated through Mod Studio"))
+                origin = _("game") if original else _("ours")
+                item = QTreeWidgetItem(countries[group], [entry.title, f"{CUP_TAGS.get(kind, '—')} · {origin}"])
+                item.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+                item.setForeground(1, QColor(theme.SUBTLE if original else theme.ACCENT))
+                item.setToolTip(1, _(CUP_NAMES.get(kind, "Domestic Cup")) + " · " +
+                                (_("Shipped game competition") if original else _("Added or generated through Mod Studio")))
                 item.setData(0, Qt.UserRole, entry.key)
                 item.setToolTip(0, entry.title)
                 self.entries[entry.key], self.items[entry.key] = entry, item
@@ -1168,18 +1166,24 @@ class DomesticEditor(QWidget):
                     title = self.entries[key].title if key in self.entries else str(key[1])
                     raise CupConflict(f"{title}: {problem}")
         changes, moves = qualification_reassignments(self.project, recipe, hosts)
-        return keys, changes, moves
+        return keys, changes, moves, participation_cleanup(leagues, hosts)
 
     def prepare_removals(self, recipe):
         if self.pending_removal is None:
             return False
-        keys, changes, moves = self.pending_removal
-        if self.removal_plan(keys, recipe=recipe, staged=True) != (keys, changes, moves):
+        keys, changes, _moves, cleanup = self.pending_removal
+        if self.removal_plan(keys, recipe=recipe, staged=True) != self.pending_removal:
             raise CupConflict(_("Removal dependencies changed. Discard the draft and review the removal again."))
         if changes:
             from .. import qualification_data as Q
             recipe.update(Q.preview(recipe, changes))
-        return bool(changes)
+        if cleanup:
+            names = {league for _cup, league in cleanup}
+            recipe["leagues"] = [dict(row) if row["name"] in names else row for row in recipe["leagues"]]
+            for row in recipe["leagues"]:
+                if row["name"] in names:
+                    row.pop("cup_join", None)
+        return bool(changes or cleanup)
 
     def remove_competition(self):
         if self.removable():
@@ -1213,7 +1217,7 @@ class DomesticEditor(QWidget):
                 if self.removal_plan(prior[0], staged=True) != prior:
                     raise CupConflict(_("An earlier removal changed. Discard the draft and review it again."))
                 planned = self.removal_plan(keys | prior[0], staged=True)
-            bulk = bulk or bool(planned[1]) or len(keys) > 1
+            bulk = bulk or bool(planned[1] or planned[3]) or len(keys) > 1
         except CupConflict as exc:
             error(self, _("Remove Cups"), str(exc))
             return
@@ -1327,8 +1331,25 @@ class DomesticEditor(QWidget):
     def format_selector(self, form, advanced, switchable):
         self.opt_in = choice(((False, _("Classic")), (True, _("Advanced · Planning only"))), advanced)
         self.opt_in.setEnabled(switchable)
-        self.opt_in.currentIndexChanged.connect(lambda _: self.customize(self.opt_in.currentData()))
+        self.opt_in.currentIndexChanged.connect(self.choose_format)
         form.addRow(_("Mode"), self.opt_in)
+
+    def choose_format(self):
+        enabled = self.opt_in.currentData()
+        current = self._active.code in self.requests
+        if enabled == current:
+            return
+        with QSignalBlocker(self.opt_in):
+            self.opt_in.setCurrentIndex(self.opt_in.findData(current))
+        if self.confirm_format_switch(enabled):
+            self.customize(enabled)
+
+    def confirm_format_switch(self, enabled):
+        dialog = FormatSwitchDialog(self, self._active.title, enabled)
+        try:
+            return bool(dialog.exec())
+        finally:
+            dialog.deleteLater()
 
     def customize(self, enabled):
         entry = self._active
@@ -1337,15 +1358,9 @@ class DomesticEditor(QWidget):
         if enabled and key[0] in LEGACY_TYPES and self.can_plan_classic(entry):
             source, host, _role = key
             kind = self.competition_kind(entry)
-            if not ask(self, _("Plan in Advanced format"), _("The Classic identity, calendar and qualification references are kept. Review the initial divisions and choose Advanced rules and dates separately. Build stays blocked while this plan is enabled.")):
-                with QSignalBlocker(self.opt_in):
-                    self.opt_in.setCurrentIndex(self.opt_in.findData(False))
-                return
             digest = sha256(repr((source, host, kind)).encode()).hexdigest()[:15].upper()
             code = "FL_ADV_C" + digest
             if code in self.requests:
-                with QSignalBlocker(self.opt_in):
-                    self.opt_in.setCurrentIndex(self.opt_in.findData(False))
                 error(self, _("Format mode"), _("This planning identifier is already in use."))
                 return
             anchor = ("original" if source == "game" else "added", host)
@@ -1362,11 +1377,6 @@ class DomesticEditor(QWidget):
                                         "original": {"cid": entry.cid, "reg": entry.reg},
                                         "divisions": [dict([division]) for division in divisions]}
         elif not enabled and (request.get("original") or request.get("classic")):
-            if not ask(self, _("Restore Classic format"),
-                       _("Restore the retained Classic participants, format, rules and dates? Advanced group settings, draw choices and other Advanced-only settings will be discarded on Apply.")):
-                with QSignalBlocker(self.opt_in):
-                    self.opt_in.setCurrentIndex(self.opt_in.findData(True))
-                return
             self.requests.pop(entry.code)
             if request.get("classic"):
                 self.fill_tree(key)

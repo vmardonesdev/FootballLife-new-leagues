@@ -1,4 +1,4 @@
-﻿"""Offline qualification and Classic-owner regressions for Domestic cup management."""
+"""Offline qualification and Classic-owner regressions for Domestic cup management."""
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest import TestCase, main
@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from modstudio import qualification_data as Q
 from modstudio.pages.cup_editors import CupConflict
-from modstudio.pages.cup_removal import qualification_reassignments
+from modstudio.pages.cup_removal import participation_cleanup, qualification_reassignments
 from modstudio.pages.domestic_links import league_cup_links
 from modstudio.project import rename_in
 from test_advanced_domestic_cups import competition, regulation
@@ -20,6 +20,16 @@ class DomesticManagement(TestCase):
 
     def league(self, name, country, places, **fields):
         return dict(name=name, country=country, clubs=12, cup=True, europe=places, **fields)
+
+    def test_norwegian_cup_rejects_parallel_division_links(self):
+        top = {"name": "Eliteserien", "cup": True}
+        second = {"name": "First Division", "above": "Eliteserien"}
+        third = {"name": "Second Division", "above": "First Division", "cup_join": True}
+        leagues = {row["name"]: row for row in (top, second, third)}
+        self.assertEqual(participation_cleanup(leagues, {"Eliteserien"}), (("Eliteserien", "Second Division"),))
+        leagues["Parallel"] = {"name": "Parallel", "above": "First Division"}
+        with self.assertRaisesRegex(CupConflict, "ambiguous"):
+            participation_cleanup(leagues, {"Eliteserien"})
 
     def test_multiple_countries_keep_destination_and_use_open_positions(self):
         alba = self.league("Alba", "Albania", [[1, 0], [2, 2], [3, 2], [0, 2]])

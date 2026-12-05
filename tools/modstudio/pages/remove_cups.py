@@ -66,7 +66,7 @@ class RemoveCupsDialog(RemoveLeaguesDialog):
                 group.setData(0, Qt.UserRole, country)
                 group.setToolTip(0, _("Select all removable cups in this country, including search-hidden cups."))
                 self.country_items[address] = group
-            item = QTreeWidgetItem(self.country_items[address], [entry.title, tree_item.text(1)])
+            item = QTreeWidgetItem(self.country_items[address], [entry.title, tree_item.text(1).partition(" · ")[0]])
             item.setData(0, Qt.UserRole, key)
             item.setToolTip(0, entry.title)
             item.setToolTip(1, tree_item.toolTip(1))
@@ -119,10 +119,10 @@ class RemoveCupsDialog(RemoveLeaguesDialog):
         problem = ""
         try:
             self.reviewed = self.editor.removal_plan(self.selected)
-            keys, _changes, moves = self.reviewed
+            keys, _changes, moves, cleanup = self.reviewed
         except CupConflict as exc:
             self.reviewed = None
-            keys, moves = self.selected, ()
+            keys, moves, cleanup = self.selected, (), ()
             problem = str(exc)
         countries = {}
         for key, item in self.league_rows.items():
@@ -151,9 +151,15 @@ class RemoveCupsDialog(RemoveLeaguesDialog):
                                                 destination])
             row.setToolTip(0, row.text(0))
             row.setToolTip(3, destination)
-        effect_height = min(128, 40 + 30 * len(moves)) if moves else 0
+        for host, league in cleanup:
+            item = QTreeWidgetItem(self.effects, [league, _("Cup entry"), _("Cleared"),
+                                                  _("National Cup · %s") % host])
+            item.setToolTip(0, league)
+            item.setToolTip(3, item.text(3))
+        count_effects = len(moves) + len(cleanup)
+        effect_height = min(128, 40 + 30 * count_effects) if count_effects else 0
         self.effects.setFixedHeight(effect_height)
-        self.effects.setVisible(bool(moves))
+        self.effects.setVisible(bool(count_effects))
         resolved = []
         if count := len(keys - self.selected):
             resolved.append(_("1 dependent Super Cup included.") if count == 1 else
@@ -161,6 +167,8 @@ class RemoveCupsDialog(RemoveLeaguesDialog):
         if moves:
             resolved.append(_("1 qualification place reassigned.") if len(moves) == 1 else
                             _("%d qualification places reassigned.") % len(moves))
+        if cleanup:
+            resolved.append(_("Lower-division entries to the removed National Cups will be cleared."))
         self.effects_note.setText(problem or " ".join(resolved) or _("No dependent cups or qualification changes."))
         self.effects_note.setStyleSheet(f"color: {theme.DANGER};" if problem else "")
         self.effects_note.setToolTip(problem)
