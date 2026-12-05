@@ -21943,18 +21943,20 @@ static inline int domestic_knockout_init(domestic_knockout* state, const uint32_
   return dk_init(state, words, len);
 }
 
-static int domestic_native_kind(unsigned kind)
+static uint64_t domestic_native_kinds(void)
 {
+  uint64_t kinds = 0;
   for (unsigned r = 0; r < KC_ROUNDS; r++)
     for (unsigned c = 0; c < KC_CHUNKS; c++)
-      if (kind && KC_KIND[r][c] == kind) return 1;
-  return 0;
+      if (KC_KIND[r][c]) kinds |= UINT64_C(1) << KC_KIND[r][c];
+  return kinds;
 }
 
 static const unsigned char* domestic_native_record(dk_round_key key)
 {
-  if (!g_base || key.reg >= DOMESTIC_ID_LIMIT || !key.cid
-      || g_domestic_owners[key.reg][0] != key.cid || !domestic_native_kind(key.round.kind)) return 0;
+  if (!g_base || key.reg >= DOMESTIC_ID_LIMIT || !key.cid || key.round.kind >= 64
+      || g_domestic_owners[key.reg][0] != key.cid
+      || !(domestic_native_kinds() & (UINT64_C(1) << key.round.kind))) return 0;
   const unsigned char* rec = get_rec(key.reg);
   return rec && *(const uint32_t*)(rec + 0x80) == key.cid
       && *(const uint16_t*)(rec + 0x76) == 0xffff && *(const uint32_t*)(rec + 0x84) == 3 ? rec : 0;

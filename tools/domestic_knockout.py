@@ -4,15 +4,18 @@ from functools import lru_cache
 
 from domestic_participants import select_participants
 
-MAX_CLUBS = 48
-MAX_ROUND_TIES = 16
-MAX_ROUNDS = 6
+MAX_CLUBS = 128
+TIES_PER_KIND = 16
+MAX_ROUND_TIES = 4 * TIES_PER_KIND
+MAX_ROUNDS = 8
+MAX_KINDS = 14  # distinct kinds in the pinned beta's KC_KIND
+LEGACY_CLUBS, LEGACY_ROUNDS = 48, 6  # packet versions 1 and 2
 
 
 def plan_knockout(count):
     """Source references are one-based entrants and then successive tie winners."""
     if type(count) is not int or not 2 <= count <= MAX_CLUBS:
-        raise ValueError("Advanced knockout requires 2–48 participants")
+        raise ValueError("Advanced knockout requires 2–128 participants")
     # Mirror seeds whenever the bracket doubles. Missing bottom seeds give the
     # first entrants byes and spread those byes across the bracket.
     seeds = [1, 2]
@@ -30,8 +33,6 @@ def plan_knockout(count):
                 next_winner += 1
             else:
                 advancing.append(home or away)
-        if len(ties) > MAX_ROUND_TIES:
-            raise ValueError("Advanced knockout exceeds 16 ties per round")
         rounds.append({"entrants": len(slots) - slots.count(0), "byes": slots.count(0), "ties": ties})
         slots = advancing
     return {"rounds": rounds, "matches": next_winner - count - 1}
@@ -43,9 +44,9 @@ def plan_cohort_knockout(cohorts):
         raise ValueError("Knockout division cohorts must contain at least one club")
     count = sum(size for size, _ in cohorts)
     if not 2 <= count <= MAX_CLUBS:
-        raise ValueError("Advanced knockout requires 2–48 participants")
+        raise ValueError("Advanced knockout requires 2–128 participants")
     if any(type(stage) is not int or not 1 <= stage <= MAX_ROUNDS for _, stage in cohorts):
-        raise ValueError("Knockout entry_round must be between 1 and 6")
+        raise ValueError("Knockout entry_round must be between 1 and 8")
     if all(stage == 1 for _, stage in cohorts):
         return plan_knockout(count)
 
@@ -59,22 +60,25 @@ def plan_cohort_knockout(cohorts):
     # A maximal round can leave too few clubs to play before the next cohort
     # arrives. Find the shortest complete sequence, preferring earlier ties.
     @lru_cache(maxsize=None)
-    def solve(stage, survivors):
+    def solve(stage, survivors, kinds, round_limit, tie_limit):
         if stage > last_entry and survivors == 1:
             return ()
-        if stage == MAX_ROUNDS:
+        if stage == round_limit:
             return None
         field = survivors + len(incoming[stage])
         best = None
-        for ties in range(min(field // 2, MAX_ROUND_TIES), 0, -1):
-            tail = solve(stage + 1, field - ties)
+        for ties in range(min(field // 2, tie_limit, kinds * TIES_PER_KIND), 0, -1):
+            chunks = (ties + TIES_PER_KIND - 1) // TIES_PER_KIND
+            tail = solve(stage + 1, field - ties, kinds - chunks, round_limit, tie_limit)
             if tail is not None and (best is None or 1 + len(tail) < len(best)):
                 best = (ties, *tail)
         return best
 
-    sizes = solve(0, 0)
+    sizes = solve(0, 0, MAX_KINDS, LEGACY_ROUNDS, TIES_PER_KIND) if count <= LEGACY_CLUBS else None
     if sizes is None:
-        raise ValueError("Knockout entry rounds cannot finish within 6 played rounds and 16 ties per round")
+        sizes = solve(0, 0, MAX_KINDS, MAX_ROUNDS, MAX_ROUND_TIES)
+    if sizes is None:
+        raise ValueError("Knockout entry rounds cannot finish within 8 played rounds and 14 native kinds")
     rounds, advancing, next_winner = [], [], count + 1
     for arrivals, size in zip(incoming, sizes):
         # Carryovers precede new arrivals. The first references receive byes.
@@ -109,9 +113,11 @@ def knockout_payload(cup, owners, reg, edition, current, previous=None):
     bracket = plan_cohort_knockout([(len(cohort), stage) for (_, cohort), stage in zip(cohorts, entry_rounds)])
     if cup.get("knockout") != bracket:
         raise ValueError("Knockout graph does not match the planned field")
-    staggered = any(stage > 1 for stage in entry_rounds)
-    words = [2 if staggered else 1, cid, reg, edition, len(clubs), *clubs]
-    if staggered:
+    extended = (len(clubs) > LEGACY_CLUBS or len(bracket["rounds"]) > LEGACY_ROUNDS
+                or any(len(stage["ties"]) > TIES_PER_KIND for stage in bracket["rounds"]))
+    version = 3 if extended else 2 if any(stage > 1 for stage in entry_rounds) else 1
+    words = [version, cid, reg, edition, len(clubs), *clubs]
+    if version >= 2:
         words.extend(stage for (_, cohort), stage in zip(cohorts, entry_rounds) for _ in cohort)
     for stage in bracket["rounds"]:
         words.append(len(stage["ties"]))

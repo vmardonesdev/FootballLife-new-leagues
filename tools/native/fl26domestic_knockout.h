@@ -4,9 +4,12 @@
 #include <stdint.h>
 #include <string.h>
 
-#define DK_MAX_CLUBS 48         /* existing domestic participant-list envelope */
-#define DK_MAX_ROUND_TIES 16    /* slots per native round record */
-#define DK_MAX_ROUNDS 6
+#define DK_MAX_CLUBS 128        /* offline graph bound, not the native regulation list */
+#define DK_MAX_ROUND_TIES 16    /* slots per native kind */
+#define DK_MAX_CHUNKS 4
+#define DK_MAX_LOGICAL_TIES (DK_MAX_CHUNKS * DK_MAX_ROUND_TIES)
+#define DK_MAX_ROUNDS 8
+#define DK_MAX_KINDS 14
 
 typedef struct {
   uint32_t edition, clubs[DK_MAX_CLUBS], winners[DK_MAX_CLUBS - 1];
@@ -17,11 +20,12 @@ typedef struct {
 } domestic_knockout;
 
 /* Counted by the packet length: version, cid, reg, edition, club count, IDs,
-   entry rounds (v2 only), then tie count and pairs of references for each round.
+   entry rounds (v2+), then tie count and pairs of references for each round.
+   Version 3 permits multi-kind rounds and larger fields.
    A state starts zeroed. */
 static inline int dk_init(domestic_knockout* state, const uint32_t* words, unsigned len)
 {
-  if (!state || !words || len < 5 || (words[0] != 1 && words[0] != 2) || !words[1] || words[1] >= 1024
+  if (!state || !words || len < 5 || words[0] < 1 || words[0] > 3 || !words[1] || words[1] >= 1024
       || !words[2] || words[2] >= 1024 || !words[3] || words[4] < 2 || words[4] > DK_MAX_CLUBS
       || len < 5 + words[4]) return 0;
   domestic_knockout next = {0};
@@ -38,20 +42,24 @@ static inline int dk_init(domestic_knockout* state, const uint32_t* words, unsig
       if (next.clubs[j] == club) return 0;
     next.clubs[i] = club;
   }
-  int staggered = words[0] == 2;
-  if (staggered && len - cursor < count) return 0;
+  int staggered = words[0] >= 2, extended = words[0] == 3;
+  unsigned round_limit = extended ? DK_MAX_ROUNDS : 6, kind_count = 0;
+  if ((!extended && count > 48) || (staggered && len - cursor < count)) return 0;
   for (unsigned i = 0; i < count; i++) {
     unsigned entry = staggered ? words[cursor++] : 1;
-    if (!entry || entry > DK_MAX_ROUNDS) return 0;
+    if (!entry || entry > round_limit) return 0;
     next.entry[i] = (uint8_t)entry;
   }
   unsigned remaining = 0;
   while (done < count - 1) {
     unsigned round = next.rounds;
-    if (round >= DK_MAX_ROUNDS || cursor >= len) return 0;
+    if (round >= round_limit || cursor >= len) return 0;
     for (unsigned i = 0; i < count; i++) remaining += next.entry[i] == round + 1;
     unsigned ties = words[cursor++];
-    if (!ties || ties > DK_MAX_ROUND_TIES || 2 * ties > remaining || len - cursor < 2 * ties) return 0;
+    if (!ties || ties > (extended ? DK_MAX_LOGICAL_TIES : DK_MAX_ROUND_TIES)
+        || 2 * ties > remaining || len - cursor < 2 * ties) return 0;
+    kind_count += (ties + DK_MAX_ROUND_TIES - 1) / DK_MAX_ROUND_TIES;
+    if (kind_count > DK_MAX_KINDS) return 0;
     if (!staggered) {
       unsigned survivors = 1;
       while (2 * survivors < remaining) survivors *= 2;
