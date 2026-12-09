@@ -139,13 +139,14 @@ def cup_calendar(cup, season, clubs, *, manual=None, windows=None, preferred=Non
     group_fixtures = group_dates = club_load = 0
     if groups:
         spec = cup["group_stage"]
+        group_count = groups["group_count"]
         for day in range(groups["group_matchdays"]):
             add(day, 0, groups["group_peak_daily_matches"], field)
         # Provision a per-replica record for each matchday. The native group
         # registration and carrier sharing are still unverified.
-        group_fixtures = group_dates = spec["groups"] * groups["group_matchdays"]
-        club_load = (spec["size"] - 1) * spec["legs"]
-        sources = [field] * (spec["groups"] * spec["qualifiers"])
+        group_fixtures = group_dates = group_count * groups["group_matchdays"]
+        club_load = 3 * spec["legs"]
+        sources = [field] * (group_count * spec["qualifiers"])
     else:
         if "draw" in cup:
             entries = [d.get("entry_round", 1) for d in cup["divisions"] for _ in range(d.get("top", d["clubs"]))]
@@ -172,7 +173,7 @@ def cup_calendar(cup, season, clubs, *, manual=None, windows=None, preferred=Non
         raise ValueError("A calendar date refers to an unknown round or leg")
     group_events, split_events = (), ()
     if groups:
-        group_count = cup["group_stage"]["groups"]
+        group_count = groups["group_count"]
         group_days = groups["group_matchdays"]
         group_events = tuple(tuple(e.name for e in events[:group_days]) for _ in range(group_count))
         if split_groups:
@@ -191,7 +192,7 @@ def cup_calendar(cup, season, clubs, *, manual=None, windows=None, preferred=Non
             split.extend(events[group_days + 1:])
             split_events = tuple(split)
             group_events = alternate_names
-    date_vectors = (dates,) + ((groups["group_matchdays"],) * cup["group_stage"]["groups"] if groups else ())
+    date_vectors = (dates,) + ((groups["group_matchdays"],) * groups["group_count"] if groups else ())
     return CupCalendar(tuple(events), sum(e.matches for e in events), group_fixtures + kinds,
                        group_dates + dates, kinds, club_load, tuple(zip(round_names, map(rule_flags, rules))),
                        group_events, split_events, date_vectors)

@@ -11,8 +11,9 @@ static unsigned packet(uint32_t* words, unsigned cid, unsigned reg, unsigned dis
     2, 1, 4, 2, 3, 1, 5, 6
   };
   unsigned n = 0;
-  words[n++] = 1; words[n++] = cid; words[n++] = reg; words[n++] = display;
+  words[n++] = DR_VERSION; words[n++] = cid; words[n++] = reg; words[n++] = display;
   words[n++] = 67; words[n++] = 1; words[n++] = 2; words[n++] = 1;
+  words[n++] = 1; words[n++] = 77;                  /* deterministic annual redraw */
   words[n++] = 67; words[n++] = 4; words[n++] = 1;
   words[n++] = 95; words[n++] = second; words[n++] = 80; words[n++] = rules;
   words[n++] = 110; words[n++] = 0; words[n++] = fill; words[n++] = rules;
@@ -30,6 +31,9 @@ int main(void)
   uint32_t cup[128], other[128], invalid[128];
   const uint16_t owners[] = {1, 2, 56, 68, 0, 301, 510, 0};
   assert(fl26_swiss_domestic_owners(owners, sizeof owners / sizeof *owners) == 2);
+  unsigned probe = packet(invalid, 56, 68, 29, 0, 80, 25);
+  invalid[8] = 0;
+  assert(fl26_swiss_domestic_cups(invalid, probe) == -1); /* a fixed draw has no seed */
   unsigned n = packet(cup, 56, 68, 29, 0, 80, DK_RULE_EXPLICIT | DK_RULE_EXTRA_TIME | DK_RULE_PENALTIES);
   assert(fl26_swiss_domestic_cups(cup, n) == 1);
   unsigned m = packet(other, 301, 510, 17, 0, 96, 25);

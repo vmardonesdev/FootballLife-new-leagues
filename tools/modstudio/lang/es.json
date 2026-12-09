@@ -3456,7 +3456,19 @@
   "This is the world in the game now. Take it out and the game starts with its own leagues: the world and Mod Studio's modules are switched off, nothing is deleted, and Put in the game brings it back as it was.": "Este es el mundo que está ahora en el juego. Sácalo y el juego empieza con sus propias ligas: el mundo y los módulos de Mod Studio se apagan, no se borra nada, y Poner en el juego lo devuelve tal como estaba.",
   "Your mods go back on as they were before %s.": "Tus mods vuelven a activarse como estaban antes de: %s.",
   "A profile remembers which content folders and modules are switched on, and in what order. Save one for each way you play (a full patch, a league test, no extras) and switch in one click. \"As found\" is the setup the program found the first time. GAME > Play the original game switches every mod off, and GAME > Back to my mods puts them back.": "Un perfil recuerda qué carpetas de contenido y módulos están activados, y en qué orden. Guarda uno para cada forma de jugar (un parche completo, una prueba de liga, sin extras) y cambia con un clic. \"Como estaba\" es la configuración que el programa encontró la primera vez. JUEGO > Jugar al juego original apaga todos los mods, y JUEGO > Volver a mis mods los devuelve.",
-  "Take out": "Sacar"
+  "Take out": "Sacar",
+  "Fixed Bracket": "Cuadro fijo",
+  "Division Balanced": "Divisiones equilibradas",
+  "%d groups of four will be derived automatically.": "%d grupos de cuatro se derivarán automáticamente.",
+  "Each selected division participates in full. Individual club selection, exclusions and Top N limits are not part of V1.": "Cada división seleccionada participa completa. La selección individual de clubes, las exclusiones y el límite Top N no forman parte de la V1.",
+  "V1 assigns dates automatically around league, continental and domestic commitments. It preserves the season calendar and three-day rest checks.": "La V1 asigna las fechas automáticamente según los compromisos de liga, continentales y nacionales. Conserva el calendario de temporada y las comprobaciones de tres días de descanso.",
+  "V1 uses exactly four clubs per group and derives the number of groups from the participating divisions. Limit: %d clubs.": "La V1 usa exactamente cuatro clubes por grupo y deriva el número de grupos de las divisiones participantes. Límite: %d clubes.",
+  "The V1 group stage supports up to %d clubs.": "La fase de grupos de la V1 admite hasta %d clubes.",
+  "The group-stage field must be divisible by four; it currently has %d club(s) outside complete groups.": "El campo de la fase de grupos debe ser divisible por cuatro; actualmente hay %d club(es) fuera de grupos completos.",
+  "The same draw can be reconstructed from the seed, edition and current clubs.": "El mismo sorteo puede reconstruirse con la semilla, la edición y los clubes actuales.",
+  "This saved draw uses a removed method. Choose Fixed Bracket or Random.": "Este sorteo guardado usa un método eliminado. Elige Cuadro fijo o Aleatorio.",
+  "This saved draw uses a removed method. Choose Random, Seeded or Division Balanced.": "Este sorteo guardado usa un método eliminado. Elige Aleatorio, Cabezas de serie o Divisiones equilibradas.",
+  "This saved experimental group configuration uses removed manual group or size options. Reconfigure the group stage to the V1 contract.": "Esta configuración experimental guardada usa opciones eliminadas de grupos o tamaño manuales. Reconfigura la fase de grupos según el contrato de la V1."
  },
  "log": [
   [

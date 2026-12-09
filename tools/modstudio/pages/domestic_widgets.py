@@ -183,32 +183,28 @@ class RoundRuleEditor(QWidget):
     def __init__(self, rule):
         super().__init__()
         self.legs = choice(((1, _("Single leg")), (2, _("Two legs"))), rule["legs"])
-        self.venue = choice((("home_away", _("First team hosts")), ("away_home", _("Second team hosts")),
-                             ("neutral", _("Neutral venue"))), rule["venue"])
-        self.venue.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.method = choice((("extra", _("Extra time & penalties")), ("direct", _("Direct penalties"))), "extra")
         if not rule["penalties"]:
             label = _("Unsupported: extra time only") if rule["extra_time"] else _("Unsupported: no tie-break")
             self.method.addItem(label, "unsupported")
             self.method.model().item(self.method.count() - 1).setEnabled(False)
-        self.venue_label = QLabel()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(5)
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(3)
-        for column, (title, control) in enumerate(((QLabel(_("Match format")), self.legs), (self.venue_label, self.venue),
+        for column, (title, control) in enumerate(((QLabel(_("Match format")), self.legs),
                                                   (QLabel(_("Tie-break method")), self.method))):
             title.setBuddy(control)
             grid.addWidget(title, 0, column)
             grid.addWidget(control, 1, column)
-        grid.setColumnStretch(3, 1)
+        grid.setColumnStretch(2, 1)
         outer.addLayout(grid)
         self.help = hint("")
         outer.addWidget(self.help)
         self.set_rule(rule)
-        for control in (self.legs, self.venue, self.method):
+        for control in (self.legs, self.method):
             control.currentIndexChanged.connect(self.updated)
 
     def set_rule(self, rule):
@@ -216,27 +212,19 @@ class RoundRuleEditor(QWidget):
         method = ("extra" if rule["extra_time"] else "direct") if rule["penalties"] else "unsupported"
         with QSignalBlocker(self):
             self.legs.setCurrentIndex(self.legs.findData(rule["legs"]))
-            self.venue.setCurrentIndex(self.venue.findData(rule["venue"]))
             self.method.setCurrentIndex(self.method.findData(method))
             self.updated()
 
     def rule(self):
         method = self.method.currentData()
-        return {"legs": self.legs.currentData(), "venue": self.venue.currentData(),
+        return {"legs": self.legs.currentData(),
                 "extra_time": self.previous_extra if method == "unsupported" else method == "extra",
                 "penalties": method != "unsupported"}
 
     def updated(self, *_args):
         two = self.legs.currentData() == 2
-        self.venue_label.setText(_("Home-leg order") if two else _("Match venue"))
-        self.venue.setItemText(0, _("First team hosts leg 1") if two else _("First team hosts"))
-        self.venue.setItemText(1, _("Second team hosts leg 1") if two else _("Second team hosts"))
-        if self.venue.currentData() == "neutral":
-            order = _("Both legs use neutral venues.") if two else _("The match uses a neutral venue.")
-        elif self.venue.currentData() == "home_away":
-            order = _("First team hosts leg 1. Second team hosts the return.") if two else _("First team in the pairing hosts.")
-        else:
-            order = _("Second team hosts leg 1. First team hosts the return.") if two else _("Second team in the pairing hosts.")
+        order = (_("First team in the pairing hosts leg 1; the second team hosts the return.")
+                 if two else _("The first team in the pairing hosts."))
         tied = _("If aggregate scores are level after the return leg") if two else _("If the match is drawn after regulation")
         method = self.method.currentData()
         resolution = (_("Choose a supported tie-break method to fix the saved rules.") if method == "unsupported" else

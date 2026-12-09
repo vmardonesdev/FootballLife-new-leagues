@@ -2,7 +2,6 @@
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import sha256
-import json
 import os
 
 from PySide6.QtCore import QSignalBlocker, QSize, QTimer, Qt, Signal
@@ -14,10 +13,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLay
 from shiboken6 import isValid
 
 import leaguebuilder as B
-from domestic_groups import MAX_GROUPS, MAX_GROUP_SIZE, MAX_GROUP_ENTRANTS
+from domestic_groups import GROUP_SIZE, MAX_GROUPS, MAX_GROUP_ENTRANTS
 from domestic_knockout import MAX_ROUNDS
 from domestic_calendar import Capacity, Season, cup_calendar, group_dates, runner_dates, schedule_cups
-from domestic_rules import draw_clubs, draw_settings, round_rules, validate_phase_options
+from domestic_rules import draw_settings, round_rules, validate_phase_options
 from .. import filecache, league_artwork, theme
 from ..competition_catalog import PreviewPlayerValidation
 from ..country_picker import country_flags_for
@@ -26,12 +25,12 @@ from ..i18n import _
 from ..league_order import CONTINENTS, LeagueOrder
 from ..pickers import country_text, search_text
 from ..project import is_27
-from ..ui import error, hint, pick_file, row, run_job
+from ..ui import error, hint, row, run_job
 from .builder import PictureField, pixmap, world_copy
 from .cup_editors import CupConflict, GameCupsEditor, OurCupsEditor, cup_removal_problem
 from .remove_cups import RemoveCupsDialog
 from .cup_removal import participation_cleanup, qualification_reassignments
-from .domestic_widgets import (BEST_PLACED_HELP, DIVISION_DETAIL, AddCupDialog, ClubSelection, CupDate, CupFlow, CupMetrics, FormatPicker, FormatSwitchDialog, RoundRuleEditor, choice,
+from .domestic_widgets import (DIVISION_DETAIL, AddCupDialog, CupDate, CupFlow, CupMetrics, FormatPicker, FormatSwitchDialog, RoundRuleEditor, choice,
                                format_capacity, round_name, facts_grid)
 
 
@@ -766,7 +765,7 @@ class DomesticEditor(QWidget):
         inputs = self.plan_inputs()
         world_key = id(recipe), generation, inputs
         classic_check = self.restored_classic_slots()
-        local_fields = ("round_rules", "round_dates", "group_dates", "draw")
+        local_fields = ("round_rules", "draw")
         topology = [{k: v for k, v in request.items() if k not in local_fields}
                     if isinstance(request, dict) else request for request in proposed]
         shape_key = world_key, topology, classic_check
@@ -825,29 +824,14 @@ class DomesticEditor(QWidget):
                         raise ValueError(_("Choose a competition format and select divisions to check this plan."))
                     scope = dict(plan)
                     scope.pop("draw", None)  # drawing requires the current edition's club evidence
-                    settings = draw_settings(request["draw"]) if "draw" in request else {"method": "seeded"}
-                    sources = request["divisions"]
-                    if settings.get("method") == "regional":
-                        if not settings.get("regions"):
-                            raise ValueError(_("Load a club-region map to validate this regional draw."))
-                        if all("original" in d and "top" not in d for d in sources):
-                            native = {reg: sorted(clubs) for reg, _cid, _name, clubs in B.game_leagues(base)}
-                            cohort = [(native[d["original"]], d.get("entry_round", 1)) for d in sources]
-                            draw_clubs([c for clubs, _ in cohort for c in clubs],
-                                       [stage for clubs, stage in cohort for _ in clubs], plan["knockout"], settings)
+                    draw_settings(request.get("draw") or {
+                        "method": "division_balanced" if request["format"] == "groups_knockout" else "fixed"
+                    }, format=request["format"])
                     first = request["divisions"][0]
                     division = divisions.get(("original", first["original"]) if "original" in first else
                                              ("added", first["added"]))
                     season = Season(2027, not division or division.season != "calendar")
                     plan["european_season"] = season.european
-                    if "round_dates" in scope:
-                        bracket = scope.get("knockout") or scope["groups_plan"]["knockout"]
-                        rules = round_rules(scope.get("round_rules"), len(bracket["rounds"]))
-                        if isinstance(scope["round_dates"], list):
-                            for i, (days, rule) in enumerate(zip(scope["round_dates"], rules)):
-                                if rule["legs"] == 1 and isinstance(days, list) and any(d is not None for d in days[1:]):
-                                    raise ValueError(_("%s has a saved return date with single-leg rules. Use two legs to edit that date, or restore automatic dates.")
-                                                     % round_name(i, bracket["rounds"]))
                     model = cup_calendar(scope, season, range(1, plan["participant_count"] + 1))
                     # Check the cup's own dates only. Live availability is not known.
                     schedule = schedule_cups([model], [], Capacity(max(e.matches for e in model.events), model.matches,
@@ -1482,7 +1466,8 @@ class DomesticEditor(QWidget):
         self.capacity_bar.setFixedHeight(7)
         participant_footer.addWidget(self.participant_total)
         participant_footer.addWidget(self.capacity_bar)
-        self.participant_help = hint(_(BEST_PLACED_HELP))
+        self.participant_help = hint(_("Each selected division participates in full. Individual club "
+                                       "selection, exclusions and Top N limits are not part of V1."))
         self.participant_help.setWordWrap(True)
         participants.addRow(self.participant_help)
         self.structure_diagnostic = hint("")
@@ -1497,9 +1482,14 @@ class DomesticEditor(QWidget):
             grid.setVerticalSpacing(6)
             group_form.addRow(controls)
             self.group_boxes = {}
-            limits = (("groups", "Groups", 1, MAX_GROUPS), ("size", "Clubs per group", 2, MAX_GROUP_SIZE),
-                      ("qualifiers", "Qualifiers per group", 1, MAX_GROUP_SIZE))
-            spec = request["group_stage"]
+            spec = dict(request["group_stage"])
+            if "groups" in spec or "size" in spec:
+                self.structure_diagnostic.setText(
+                    _("This saved experimental group configuration uses removed manual group or size options. "
+                      "Reconfigure the group stage to the V1 contract."))
+            spec.setdefault("legs", 1)
+            spec.setdefault("qualifiers", 2)
+            limits = (("qualifiers", "Qualifiers per group", 1, 2),)
             for index, (key, label, lo, hi) in enumerate(limits):
                 control = QSpinBox(minimum=lo, maximum=hi, value=spec[key])
                 control.setMaximumWidth(82)
@@ -1521,8 +1511,8 @@ class DomesticEditor(QWidget):
             self.group_status = hint("")
             group_form.addRow(self.group_status)
             group_form.addRow(self.structure_diagnostic)
-            group_form.addRow(hint(_("Limits: %d clubs, %d groups, %d clubs per group.")
-                                   % (MAX_GROUP_ENTRANTS, MAX_GROUPS, MAX_GROUP_SIZE)))
+            group_form.addRow(hint(_("V1 uses exactly four clubs per group and derives the number of groups "
+                                     "from the participating divisions. Limit: %d clubs.") % MAX_GROUP_ENTRANTS))
             self.knockout_note = hint("")
             structure.addRow(self.knockout_note)
         else:
@@ -1561,43 +1551,59 @@ class DomesticEditor(QWidget):
         scheduling = self.section_card(calendar, "Scheduling overview")
         facts, self.calendar_facts = facts_grid(("Scheduling mode", "Season", "Automatic dates", "Matchdays"))
         scheduling.addRow(facts)
-        scheduling.addRow(hint(_("Dates are estimates until the full competition calendar is available. Pick a date in any cell to override it.")))
-        dates_form = self.section_card(calendar, "Round dates")
+        scheduling.addRow(hint(_("V1 assigns dates automatically around league, continental and domestic "
+                                 "commitments. It preserves the season calendar and three-day rest checks.")))
         self.calendar_diagnostic = hint("")
         self.calendar_diagnostic.setWordWrap(True)
-        dates_form.addRow(self.calendar_diagnostic)
+        scheduling.addRow(self.calendar_diagnostic)
+        self.date_rows.setVisible(False)
         if self.group_date_rows is not None:
-            dates_form.addRow(self.group_date_rows)
-        dates_form.addRow(self.date_rows)
-        reset = QPushButton(_("Restore automatic dates"))
-        reset.clicked.connect(self.reset_dates)
-        dates_form.addRow(row("stretch", reset, stretch=False))
+            self.group_date_rows.setVisible(False)
         self.section(general, "Draw settings")
-        if mode != "groups":
-            settings = request.get("draw") or {"method": "seeded"}
+        if mode == "groups":
+            settings = request.get("draw") or {"method": "division_balanced"}
+            if settings.get("method") not in ("random", "seeded", "division_balanced"):
+                self.structure_diagnostic.setText(
+                    _("This saved draw uses a removed method. Choose Random, Seeded or Division Balanced."))
+                settings = {"method": "division_balanced"}
             options = (
-                ("seeded", "Seeded", "Uses selected division order, then club ID for All Teams or previous standings for Best Placed Teams. The bracket gives byes to earlier positions, with advancing clubs ahead of new arrivals. There is no additional strength ranking."),
-                ("shuffle", "Random", "Shuffles clubs within each entry round before the bracket assigns byes. The same draw number and club IDs reproduce the same order, even in a new edition."),
-                ("regional", "Regional", "Pairs opening-round clubs within their region. In an odd region its first club takes a bye. Missing assignments or too few same-region pairs invalidate the draw. Later rounds follow the bracket."),
+                ("random", "Random", "Uses the configured draw number for a deterministic random allocation."),
+                ("seeded", "Seeded", "Builds four pots from the existing division/table order. The strongest "
+                                     "club of each pot enters a different group; no manual pot editing is exposed."),
+                ("division_balanced", "Division Balanced", "Distributes complete divisions evenly while "
+                                                            "preserving their existing sporting order."),
             )
             self.draw_choice = FormatPicker(settings["method"], options)
-            self.seed = QSpinBox(minimum=-2147483648, maximum=2147483647, value=settings.get("seed", 0))
+            self.seed = QSpinBox(minimum=0, maximum=2147483647, value=settings.get("seed", 0))
             self.seed.setMaximumWidth(135)
             self.draw_choice.changed.connect(self.draw_changed)
             self.seed.valueChanged.connect(self.draw_changed)
             general.addRow(self.draw_choice)
             self.seed_label = QLabel(_("Draw number"))
-            self.seed.setToolTip(_("The same draw can be reconstructed from this number and the same clubs. Live save recovery is pending."))
             general.addRow(self.seed_label, self.seed)
-            self.load_regions = QPushButton(_("Load club regions..."))
-            self.load_regions.clicked.connect(self.import_regions)
-            self.region_note = hint("")
-            self.region_note.setWordWrap(True)
-            general.addRow(row(self.load_regions))
-            general.addRow(self.region_note)
             self.show_regions(settings)
         else:
-            general.addRow(hint(_("Group allocation uses the selected division and club order. Knockout pairings use group finish position, then group order. These stages have fixed draw rules.")))
+            settings = request.get("draw") or {"method": "fixed"}
+            if settings.get("method") not in ("fixed", "random"):
+                self.structure_diagnostic.setText(
+                    _("This saved draw uses a removed method. Choose Fixed Bracket or Random."))
+                settings = {"method": "fixed"}
+            options = (
+                ("fixed", "Fixed Bracket", "Keeps the deterministic bracket order across editions. Byes are "
+                                           "allocated automatically and current division members refresh annually."),
+                ("random", "Random", "Draws a fresh deterministic bracket in every edition. The seed, edition and "
+                                     "current club IDs reproduce the same draw after save/load."),
+            )
+            self.draw_choice = FormatPicker(settings["method"], options)
+            self.seed = QSpinBox(minimum=0, maximum=2147483647, value=settings.get("seed", 0))
+            self.seed.setMaximumWidth(135)
+            self.draw_choice.changed.connect(self.draw_changed)
+            self.seed.valueChanged.connect(self.draw_changed)
+            general.addRow(self.draw_choice)
+            self.seed_label = QLabel(_("Draw number"))
+            self.seed.setToolTip(_("The same draw can be reconstructed from the seed, edition and current clubs."))
+            general.addRow(self.seed_label, self.seed)
+            self.show_regions(settings)
         self.identity_section(general, "" if anchored else entry.code, identity["cid"], identity["reg"])
         self.fill_participants()
         self.tabs.currentChanged.connect(self.load_round_tab)
@@ -1699,11 +1705,16 @@ class DomesticEditor(QWidget):
         request = self.requests[self._active.code]
         request["format"] = "groups_knockout" if mode == "groups" else "knockout"
         if mode == "groups":
-            request.setdefault("group_stage", {"groups": 4, "size": 4, "legs": 1, "qualifiers": 2})
-            request.pop("draw", None)
+            stage = request.get("group_stage") or {}
+            request["group_stage"] = {key: stage.get(key, default)
+                                      for key, default in (("legs", 1), ("qualifiers", 2))}
+            if (request.get("draw") or {}).get("method") not in ("random", "seeded", "division_balanced"):
+                request["draw"] = {"method": "division_balanced"}
         else:
             request.pop("group_stage", None)
             request.pop("group_dates", None)
+            if (request.get("draw") or {}).get("method") not in ("fixed", "random"):
+                request["draw"] = {"method": "fixed"}
         for division in request.get("divisions", ()):
             if mode == "staggered":
                 division.setdefault("entry_round", 1)
@@ -1725,9 +1736,6 @@ class DomesticEditor(QWidget):
             source = selected.get(division.source) or {}
             checked = QCheckBox(checked=bool(source))
             checked.setAccessibleName(division.name)
-            top = ClubSelection(max(division.clubs, source.get("top", 0), 1), source.get("top", 0))
-            top.setEnabled(checked.isChecked())
-            top.setAccessibleName(_("Club selection for %s") % division.name)
             logo = QLabel(alignment=Qt.AlignCenter)
             logo.setFixedSize(28, 28)
             name = QLabel(division.name, objectName="cardtitle", wordWrap=True)
@@ -1739,7 +1747,7 @@ class DomesticEditor(QWidget):
             text.setSpacing(1)
             text.addWidget(name)
             text.addWidget(meta)
-            controls = [top]
+            controls = []
             if self.mode.currentData() == "staggered":
                 stage = choice(((i, _("Round %d") % i) for i in range(1, MAX_ROUNDS + 1)), source.get("entry_round", 1))
                 stage.setAccessibleName(_("Entry round for %s") % division.name)
@@ -1757,12 +1765,10 @@ class DomesticEditor(QWidget):
             layout.addWidget(names, 1)
             for control in controls:
                 layout.addWidget(control)
-            checked.toggled.connect(top.setEnabled)
             checked.toggled.connect(lambda on, card=panel: self.mark_division(card, on))
             checked.toggled.connect(self.participants_changed)
-            top.changed.connect(self.participants_changed)
             self.participants.addWidget(panel)
-            controls_by_division[division.source] = ((division, checked, top), logo)
+            controls_by_division[division.source] = ((division, checked, division.clubs), logo)
         # Editor rows sort by tier; recipe additions still follow the original catalog order.
         for division in eligible:
             controls, logo = controls_by_division[division.source]
@@ -1778,14 +1784,12 @@ class DomesticEditor(QWidget):
         request = self.requests[self._active.code]
         previous = [(key, value) for source in request.get("divisions", ())
                     for key, value in source.items() if key in ("original", "added")]
-        active = {d.source: top.value() for d, check, top in self.division_controls if check.isChecked()}
+        active = {d.source: d.clubs for d, check, _top in self.division_controls if check.isChecked()}
         result = []
         for key in dict.fromkeys([*previous, *active]):
             if key not in active:
                 continue
             source = dict([key])
-            if active[key]:
-                source["top"] = active[key]
             if key in self.entry_controls:
                 source["entry_round"] = self.entry_controls[key].currentData()
             result.append(source)
@@ -1797,9 +1801,9 @@ class DomesticEditor(QWidget):
         self.set_field("group_stage", values)
 
     def update_capacity(self, request):
-        selections = [(division, top.value()) for division, selected, top in self.division_controls if selected.isChecked()]
+        selections = [(division, division.clubs) for division, selected, _top in self.division_controls if selected.isChecked()]
         maximum = format_capacity(self.mode.currentData())
-        count = sum(top or division.clubs for division, top in selections)
+        count = sum(clubs for _division, clubs in selections)
         known = all(division.clubs for division, _top in selections)
         self.capacity_bar.setRange(0, maximum)
         self.capacity_bar.setValue(min(count, maximum))
@@ -1811,27 +1815,25 @@ class DomesticEditor(QWidget):
         elif known:
             line += " · " + _("%d places remaining") % (maximum - count)
         self.participant_total.setText(line)
-        self.participant_help.setVisible(any(top for _division, top in selections))
+        self.participant_help.setVisible(False)
         if self.group_status is not None:
             groups = request["group_stage"]
-            places = groups["groups"] * groups["size"]
-            qualified = groups["groups"] * groups["qualifiers"]
+            group_count = count // GROUP_SIZE if known else 0
+            places = group_count * GROUP_SIZE
+            qualified = group_count * groups["qualifiers"]
             for label, value in zip(self.group_facts, (count if known else "—", places, qualified)):
                 label.setText(str(value))
             messages = []
             if not known:
                 messages.append(_("The selected club count is unavailable. Check the selected divisions."))
-            elif count > places:
-                messages.append(_("%d clubs still need places. Increase the number or size of the groups.") % (count - places))
-            elif places > count:
-                messages.append(_("%d group places are unfilled. Reduce the number or size of the groups, or add clubs.") % (places - count))
+            elif count % GROUP_SIZE:
+                messages.append(_("The group-stage field must be divisible by four; it currently has %d club(s) "
+                                  "outside complete groups.") % (count % GROUP_SIZE))
             elif count <= MAX_GROUP_ENTRANTS:
-                messages.append(_("All selected clubs fit into the configured groups."))
-            if places > MAX_GROUP_ENTRANTS or known and count > MAX_GROUP_ENTRANTS:
-                messages.append(_("The group stage supports up to %d clubs. Reduce the field and group capacity to fit.") % MAX_GROUP_ENTRANTS)
-            if groups["qualifiers"] > groups["size"]:
-                messages.append(_("Set qualifiers per group to no more than the number of clubs per group."))
-            elif qualified < 2:
+                messages.append(_("%d groups of four will be derived automatically.") % group_count)
+            if known and count > MAX_GROUP_ENTRANTS:
+                messages.append(_("The V1 group stage supports up to %d clubs.") % MAX_GROUP_ENTRANTS)
+            if qualified < 2:
                 messages.append(_("At least two clubs must qualify for the knockout. Increase the number of qualifiers or groups."))
             self.group_status.setText("\n".join(messages))
 
@@ -1845,18 +1847,10 @@ class DomesticEditor(QWidget):
         except ValueError:
             rules = round_rules(None, len(rounds))
         group_slots = (displayed.get("groups_plan") or {}).get("group_matchdays", 0)
-        saved_rounds = request.get("round_dates")
-        saved_groups = request.get("group_dates")
-        saved_rounds = saved_rounds if isinstance(saved_rounds, list) else []
-        saved_groups = saved_groups if isinstance(saved_groups, list) else []
-        manual = sum(day is not None for day in saved_groups[:group_slots])
-        for dates, rule in zip(saved_rounds, rules):
-            if isinstance(dates, list):
-                manual += sum(day is not None for day in dates[:rule["legs"]])
         slots = group_slots + sum(rule["legs"] for rule in rules)
-        mode = _("Automatic") if not manual else _("Manual") if manual == slots else _("Mixed")
+        mode = _("Automatic")
         season = (_("July–June") if displayed["european_season"] else _("January–December")) if "european_season" in displayed else "—"
-        for label, value in zip(self.calendar_facts, (mode, season, f"{slots - manual} / {slots}", budget[1] if budget else "—")):
+        for label, value in zip(self.calendar_facts, (mode, season, f"{slots} / {slots}", budget[1] if budget else "—")):
             label.setText(str(value))
 
     def fill_rounds(self):
@@ -2061,35 +2055,14 @@ class DomesticEditor(QWidget):
 
     def draw_changed(self, *_):
         method = self.draw_choice.currentData()
-        settings = {"method": method, "seed": self.seed.value()} if method == "shuffle" else {"method": method}
-        prior = self.requests[self._active.code].get("draw") or {}
-        if method == "regional" and "regions" in prior:
-            settings["regions"] = prior["regions"]
+        settings = {"method": method, "seed": self.seed.value()} if method == "random" else {"method": method}
         self.set_field("draw", settings)
         self.show_regions(settings)
 
     def show_regions(self, settings):
-        method = settings["method"]
-        self.seed.setVisible(method == "shuffle")
-        self.seed_label.setVisible(method == "shuffle")
-        self.load_regions.setVisible(method == "regional")
-        count = len(settings.get("regions") or {})
-        self.region_note.setText(_("%d club regions loaded. The selected edition is checked again before drawing.") % count
-                                 if count else _("A regional opening needs a JSON map of club IDs to region names."))
-        self.region_note.setVisible(settings.get("method") == "regional")
-
-    def import_regions(self):
-        path = pick_file(self, _("Load club regions..."), "JSON (*.json)")
-        if not path:
-            return
-        try:
-            with open(path, encoding="utf-8-sig") as source:
-                settings = draw_settings({"method": "regional", "regions": json.load(source)})
-        except (OSError, ValueError) as exc:
-            self.region_note.setText(str(exc))
-            return
-        self.set_field("draw", settings)
-        self.show_regions(settings)
+        random = settings["method"] == "random"
+        self.seed.setVisible(random)
+        self.seed_label.setVisible(random)
 
     def update_summary(self):
         entry = self._active
@@ -2138,9 +2111,7 @@ class DomesticEditor(QWidget):
                 title = _("Flexible Knockout")
             lines.append(title)
             if budget:
-                manual = (any(day is not None for dates in displayed.get("round_dates") or [] for day in dates or [])
-                          or any(day is not None for day in displayed.get("group_dates") or []))
-                lines.append(_("Manual dates · checked within cup") if manual else _("Automatic calendar · provisional"))
+                lines.append(_("Automatic calendar · provisional"))
             if plan is None:
                 lines.append(_("Showing the previous checked plan"))
         if diagnostic:
@@ -2164,9 +2135,10 @@ class DomesticEditor(QWidget):
             self.knockout_note.setVisible(hide_knockout)
         stages = []
         if displayed.get("groups_plan"):
+            group_plan = displayed["groups_plan"]
             spec = displayed["group_stage"]
             stages.append((_("Group stage"), _("%d groups of %d · %d qualify per group\n%d knockout qualifiers") %
-                           (spec["groups"], spec["size"], spec["qualifiers"], rounds[0]["entrants"])))
+                           (group_plan["group_count"], GROUP_SIZE, spec["qualifiers"], rounds[0]["entrants"])))
         sources = displayed.get("division_sources", ())
         arrivals = displayed.get("entry_arrivals", ())
         names = {division.source: division.name for division in self.divisions} if arrivals else {}

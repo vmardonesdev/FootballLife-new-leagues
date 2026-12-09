@@ -1,8 +1,10 @@
 """Generate a separate offline Advanced domestic cup validation laboratory."""
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 from unittest.mock import patch
 
 import flpaths
@@ -14,19 +16,18 @@ DEFAULT_BASE = (ROOT / "out" / "domestic-poc-lab" / "FL27" / "SiderAddons" / "li
                 "DomesticPoC" / "common" / "etc" / "pesdb")
 
 
-def cup(code, league, *, top=None, divisions=1, legs=1, rounds=3):
+def cup(code, league, *, divisions=1, legs=1, rounds=3, draw="fixed", seed=None):
     source = {"added": league}
-    if top is not None:
-        source["top"] = top
     sources = [source]
     if divisions > 1:
-        sources.append({"added": "Runtime Second", "top": 4, "entry_round": 2})
+        sources.append({"added": "Runtime Second", "entry_round": 2})
     request = {
         "kind": "league",
         "code": code,
         "name": code.replace("FL_ADV_", "Runtime ").replace("_", " ").title(),
         "format": "knockout",
         "divisions": sources,
+        "draw": {"method": draw} | ({"seed": seed} if seed is not None else {}),
     }
     if legs == 2:
         request["round_rules"] = [{"legs": 2} for _ in range(rounds)]
@@ -38,26 +39,26 @@ CASES = {
         "leagues": [{"name": "Runtime League", "country": "San Marino", "clubs": 8, "legs": 2}],
         "advanced_domestic_cups": [cup("FL_ADV_LAB8", "Runtime League")],
     },
-    "six-with-byes": {
-        "leagues": [{"name": "Runtime League", "country": "San Marino", "clubs": 8, "legs": 2}],
-        "advanced_domestic_cups": [cup("FL_ADV_LAB6", "Runtime League", top=6)],
+    "nine-with-byes": {
+        "leagues": [{"name": "Runtime League", "country": "San Marino", "clubs": 9, "legs": 2}],
+        "advanced_domestic_cups": [cup("FL_ADV_LAB9", "Runtime League")],
     },
     "irregular-and-two-leg": {
-        "leagues": [{"name": "Runtime League", "country": "San Marino", "clubs": 8, "legs": 2}],
+        "leagues": [{"name": "Runtime League", "country": "San Marino", "clubs": 9, "legs": 2}],
         "advanced_domestic_cups": [
-            cup("FL_ADV_LAB5", "Runtime League", top=5),
-            cup("FL_ADV_LAB2L", "Runtime League", legs=2),
+            cup("FL_ADV_LAB9", "Runtime League"),
+            cup("FL_ADV_LAB2L", "Runtime League", legs=2, rounds=4, draw="random", seed=29),
         ],
     },
     "staggered-multiple-and-classic": {
         "leagues": [
             {"name": "Runtime League", "country": "San Marino", "clubs": 8, "legs": 2, "cup": True},
-            {"name": "Runtime Second", "country": "San Marino", "clubs": 8, "legs": 2,
+            {"name": "Runtime Second", "country": "San Marino", "clubs": 9, "legs": 2,
              "above": "Runtime League", "exchange": 1},
         ],
         "advanced_domestic_cups": [
-            cup("FL_ADV_STAG", "Runtime League", divisions=2),
-            cup("FL_ADV_ALSO", "Runtime League", top=6),
+            cup("FL_ADV_STAG", "Runtime League", divisions=2, draw="random", seed=17),
+            cup("FL_ADV_ALSO", "Runtime League"),
         ],
     },
 }
@@ -87,6 +88,8 @@ def build_case(output, base, name, settings):
             "participants": item["participant_count"],
             "rounds": len(item["knockout"]["rounds"]),
             "matches": item["knockout"]["matches"],
+            "divisions": item["divisions"],
+            "draw": item["draw"],
             "formats": item.get("round_rules") or "one leg by default",
         })
     world_text = (world / "fl26world.txt").read_text(encoding="utf-8")
@@ -127,6 +130,19 @@ def main():
     for name, settings in CASES.items():
         print("Building", name, flush=True)
         evidence["cases"][name] = build_case(output, base, name, settings)
+    with (output / "manifest.json").open("w", encoding="utf-8") as stream:
+        json.dump(evidence, stream, indent=2)
+        stream.write("\n")
+    artifacts = {
+        ROOT / "sider" / "experimental" / "fl26swiss.lua": "fl26swiss.lua",
+        ROOT / "out" / "native-v1" / "fl26swiss.dll": "fl26swiss.dll",
+    }
+    evidence["artifacts"] = {}
+    for source, name in artifacts.items():
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        shutil.copy2(source, output / name)
+        evidence["artifacts"][name] = sha256(source.read_bytes()).hexdigest()
     with (output / "manifest.json").open("w", encoding="utf-8") as stream:
         json.dump(evidence, stream, indent=2)
         stream.write("\n")

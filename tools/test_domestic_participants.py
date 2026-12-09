@@ -50,42 +50,31 @@ class DomesticParticipants(unittest.TestCase):
         with self.assertRaisesRegex(B.BuildError, "National Cup already"):
             run(70, 1)
 
-    def test_all_default_and_mixed_non_power_of_two_counts(self):
+    def test_complete_division_and_combined_non_power_of_two_counts(self):
         for sources, count in (((self.original_source,), 22),
-                               ((self.original_source, self.added_source), 46),
-                               ((self.original_source, dict(self.added_source, top=10)), 32)):
+                               ((self.original_source, self.added_source), 46)):
             with self.subTest(count=count):
                 plan = self.plan(*sources)
                 self.assertEqual(plan["participant_count"], count)
                 current = self.snapshots(2027)
-                past = {350: {**current[350], "edition": 2026, "complete": True,
-                              "standings": list(range(46, 22, -1))}}
-                cohorts = select_participants(plan["divisions"], 2027, current, past)
+                cohorts = select_participants(plan["divisions"], 2027, current)
                 self.assertEqual(cohorts[0], (67, list(range(1, 23))))
                 self.assertEqual(sum(len(clubs) for _, clubs in cohorts), count)
-                if count == 32:
-                    self.assertEqual(cohorts[1], (350, list(range(46, 36, -1))))
+                if count == 46:
+                    self.assertEqual(cohorts[1], (350, list(range(23, 47))))
 
-    def test_promotion_and_relegation_refresh_both_modes(self):
-        cup = self.plan(dict(self.original_source, top=2), self.added_source)
+    def test_promotion_and_relegation_refresh_complete_divisions(self):
+        cup = self.plan(self.original_source, self.added_source)
         current = self.snapshots(2027)
-        prior = {67: {**deepcopy(current[67]), "edition": 2026, "complete": True,
-                      "standings": list(range(1, 23))}}
         current[67]["clubs"].remove(1)
         current[67]["clubs"].append(46)
         current[350]["clubs"].remove(46)
         current[350]["clubs"].append(1)
-        cohorts = select_participants(cup["divisions"], 2027, current, prior)
-        self.assertEqual(cohorts[0], (67, [2, 3]))
+        cohorts = select_participants(cup["divisions"], 2027, current)
+        self.assertEqual(cohorts[0], (67, list(range(2, 23)) + [46]))
         self.assertEqual(cohorts[1], (350, [1, *range(23, 46)]))
         reversed_cup = self.plan(self.added_source, self.original_source)
         self.assertEqual(select_participants(reversed_cup["divisions"], 2027, current)[0][0], 350)
-
-    def test_single_partial_division_uses_sporting_order(self):
-        divisions = self.plan(dict(self.added_source, top=22))["divisions"]
-        current = self.snapshots(2027)
-        past = {350: {**current[350], "edition": 2026, "complete": True, "standings": list(range(46, 22, -1))}}
-        self.assertEqual(select_participants(divisions, 2027, current, past), [(350, list(range(46, 24, -1)))])
 
     def test_invalid_sources_and_limits(self):
         for sources, error in (
@@ -101,28 +90,17 @@ class DomesticParticipants(unittest.TestCase):
             with self.subTest(sources=sources), self.assertRaisesRegex(B.BuildError, error):
                 self.plan(*sources)
 
-    def test_first_season_stale_and_incomplete_evidence(self):
-        divisions = self.plan(dict(self.original_source, top=22), self.added_source)["divisions"]
+    def test_current_membership_evidence_is_required(self):
+        divisions = self.plan(self.original_source, self.added_source)["divisions"]
         current = self.snapshots(2027)
-        final = {**current[67], "edition": 2026, "complete": True, "standings": list(range(1, 23))}
-        for past, error in (
-            ({}, "completed previous"),
-            ({67: dict(final, edition=2025)}, "completed previous"),
-            ({67: dict(final, complete=False)}, "completed previous"),
-            ({67: dict(final, standings=list(range(1, 22)))}, "Incomplete final"),
-            ({67: dict(final, standings=list(range(1, 22)), clubs=list(range(1, 22)))}, "Incomplete final"),
-        ):
-            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
-                select_participants(divisions, 2027, current, past)
         modified = deepcopy(current)
         modified[67]["clubs"][0] = 99
-        with self.assertRaisesRegex(ValueError, "Not enough ranked"):
-            select_participants(divisions, 2027, modified, {67: final})
+        self.assertEqual(select_participants(divisions, 2027, modified)[0][1][-1], 99)
         modified[67]["clubs"][0] = 23
         with self.assertRaisesRegex(ValueError, "Duplicate participant"):
-            select_participants(divisions, 2027, modified, {67: final})
+            select_participants(divisions, 2027, modified)
         with self.assertRaisesRegex(ValueError, "current-edition"):
-            select_participants(divisions, 2028, current, {67: final})
+            select_participants(divisions, 2028, current)
 
     def test_staging_validates_membership_without_populating_cup(self):
         cup = self.plan(self.original_source, self.added_source)

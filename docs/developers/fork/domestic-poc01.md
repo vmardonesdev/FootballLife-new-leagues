@@ -250,4 +250,7 @@ PoC-2 remained gated by PoC-1 runtime evidence while this experiment was active.
 
 The PoC evidence above remains the runtime baseline and is not superseded by offline tests. The Stage 1 implementation now supplies a separate per-cup Builder contract, independent native runners, two-legged and staggered formats, annual membership refresh, scoped rollover cleanup and general Competition Info exposure. Builder no longer blocks valid FL27 knockout cups.
 
-The consolidated four-world laboratory and operator checklist are in [domestic-runtime-stage1.md](domestic-runtime-stage1.md). It was generated under `out/domestic-runtime-lab-10/`; no game process was launched and the retained PoC profiles were not changed.
+The consolidated four-world laboratory and operator checklist are in
+[domestic-runtime-stage1.md](domestic-runtime-stage1.md). The V1-frozen laboratory is
+`out/domestic-runtime-lab-v1c/`; no game process was launched and the retained PoC
+profiles were not changed. Earlier Stage 1 evidence and laboratories remain preserved.

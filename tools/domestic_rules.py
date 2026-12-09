@@ -4,15 +4,29 @@ from hashlib import sha256
 
 # Keep in step with the dormant runner's explicit rule bits.
 RULE_EXPLICIT, RULE_REVERSE, RULE_NEUTRAL, RULE_EXTRA_TIME, RULE_PENALTIES = (1, 2, 4, 8, 16)
+KNOCKOUT_DRAW_METHODS = ("fixed", "random")
+GROUP_DRAW_METHODS = ("random", "seeded", "division_balanced")
+REMOVED_DATE_OPTIONS = {
+    "round_dates": "Manual round dates were removed from V1. Scheduling is automatic.",
+    "group_dates": "Manual group dates were removed from V1. Scheduling is automatic.",
+}
 
 
 def validate_phase_options(request):
     fmt = request.get("format")
-    if (("round_rules" in request or "round_dates" in request) and fmt not in ("knockout", "groups_knockout")) or (
-            "draw" in request and fmt != "knockout"):
-        raise ValueError("round rules and dates require a knockout phase and draws require knockout format")
-    if "group_dates" in request and fmt != "groups_knockout":
-        raise ValueError("group dates require a group stage")
+    if "round_rules" in request and fmt not in ("knockout", "groups_knockout"):
+        raise ValueError("round rules require a knockout phase")
+    if "draw" in request and fmt not in ("knockout", "groups_knockout"):
+        raise ValueError("draw settings require a knockout or groups + knockout format")
+    if "group_stage" in request and fmt != "groups_knockout":
+        raise ValueError("group_stage requires groups + knockout")
+    for option, message in REMOVED_DATE_OPTIONS.items():
+        if option in request:
+            raise ValueError(message)
+    if "divisions" in request and isinstance(request["divisions"], list):
+        for division in request["divisions"]:
+            if isinstance(division, dict) and "top" in division:
+                raise ValueError("Top N division selection was removed from V1. Select the complete division.")
 
 
 def round_rules(spec, rounds, *, require_winner=True):
@@ -23,13 +37,14 @@ def round_rules(spec, rounds, *, require_winner=True):
     normalized = []
     for index, settings in enumerate(spec, 1):
         defaults = {"legs": 1, "venue": "home_away", "extra_time": True, "penalties": True}
-        if not isinstance(settings, dict) or settings.keys() - defaults.keys():
+        if not isinstance(settings, dict) or settings.keys() - {"legs", "extra_time", "penalties", "venue"}:
             raise ValueError("Invalid knockout round rules")
         rule = defaults | settings
+        if rule["venue"] != "home_away":
+            raise ValueError(f"Round {index}: home assignment is automatic in V1; remove custom venue order.")
         if (type(rule["legs"]) is not int or rule["legs"] not in (1, 2)
-                or rule["venue"] not in ("home_away", "away_home", "neutral")
                 or type(rule["extra_time"]) is not bool or type(rule["penalties"]) is not bool):
-            raise ValueError("Invalid legs, venue, extra time or penalties")
+            raise ValueError("Invalid legs, extra time or penalties")
         if require_winner and not rule["penalties"]:
             raise ValueError(f"Round {index}: choose extra time and penalties or direct penalties. Penalties are required to resolve a level tie.")
         normalized.append(rule)
@@ -70,7 +85,45 @@ def group_date_settings(spec, matchdays):
     return spec
 
 
-def draw_settings(spec):
+def _draw_seed(value):
+    if type(value) is not int or not 0 <= value <= 0xffffffff:
+        raise ValueError("Draw seed must be an unsigned 32-bit integer")
+    return value
+
+
+def draw_settings(spec, *, format="knockout"):
+    """Validate the deterministic V1 draw contract."""
+    if format == "groups_knockout":
+        if not isinstance(spec, dict):
+            raise ValueError("Invalid group draw settings")
+        method = spec.get("method")
+        if method not in GROUP_DRAW_METHODS:
+            raise ValueError("Group draw must be random, seeded or division_balanced")
+        if spec.keys() - {"method", "seed"}:
+            raise ValueError("Invalid group draw settings")
+        if method == "random":
+            return {"method": method, "seed": _draw_seed(spec.get("seed", 0))}
+        if "seed" in spec:
+            raise ValueError("A draw seed applies only to a random group draw")
+        return {"method": method}
+    if format != "knockout":
+        raise ValueError("Draw settings require a knockout format")
+    if not isinstance(spec, dict):
+        raise ValueError("Invalid knockout draw settings")
+    method = spec.get("method")
+    if method not in KNOCKOUT_DRAW_METHODS:
+        raise ValueError("Knockout draw must be fixed or random")
+    if spec.keys() - {"method", "seed"}:
+        raise ValueError("Invalid knockout draw settings")
+    if method == "random":
+        return {"method": method, "seed": _draw_seed(spec.get("seed", 0))}
+    if "seed" in spec:
+        raise ValueError("A draw seed applies only to a random knockout draw")
+    return {"method": method}
+
+
+def legacy_draw_settings(spec):
+    """Compatibility parser retained only to identify removed pre-V1 contracts."""
     if not isinstance(spec, dict) or spec.keys() - {"method", "seed", "regions"}:
         raise ValueError("Invalid knockout draw settings")
     method, seed = spec.get("method"), spec.get("seed", 0)
@@ -97,38 +150,14 @@ def draw_settings(spec):
 def draw_clubs(clubs, entries, bracket, spec, regions=None):
     settings = draw_settings(spec)
     method = settings["method"]
-    if method == "seeded":
+    if method == "fixed":
         return clubs
     ordered = list(clubs)
-    if method == "shuffle":
-        seed = settings["seed"]
-        for stage in sorted(set(entries)):
-            indexes = [i for i, entry in enumerate(entries) if entry == stage]
-            shuffled = sorted((clubs[i] for i in indexes), key=lambda c: (sha256(f"{seed}:{c}".encode()).digest(), c))
-            for i, club in zip(indexes, shuffled):
-                ordered[i] = club
-        return ordered
-
-    opening = [ref - 1 for pair in bracket["rounds"][0]["ties"] for ref in pair]
-    field = [i for i, stage in enumerate(entries) if stage == 1]
-    by_region = {}
-    for i in field:
-        region = (regions or {}).get(clubs[i]) if regions is not None else settings.get("regions", {}).get(str(clubs[i]))
-        if not isinstance(region, str) or not region:
-            raise ValueError("Regional draw requires a region for every opening entrant")
-        by_region.setdefault(region, []).append(i)
-    # Pair from the bottom of each regional seed list. An odd region has a bye
-    # for its first seed, and any extra byes go to the highest remaining pairs.
-    pairs = []
-    for indexes in by_region.values():
-        playing = indexes[len(indexes) % 2:]
-        pairs.extend(zip(playing[::2], playing[1::2]))
-    ties = len(opening) // 2
-    if len(pairs) < ties:
-        raise ValueError("Regional opening cannot fit the required ties without cross-region matches")
-    pair_indexes = [i for pair in sorted(pairs)[-ties:] for i in pair]
-    byes = sorted(set(field) - set(pair_indexes))
-    positions = opening + sorted(set(field) - set(opening))
-    for position, source in zip(positions, pair_indexes + byes):
-        ordered[position] = clubs[source]
+    seed = settings["seed"]
+    for stage in sorted(set(entries)):
+        indexes = [i for i, entry in enumerate(entries) if entry == stage]
+        shuffled = sorted((clubs[i] for i in indexes),
+                          key=lambda c: (sha256(f"{seed}:{c}".encode()).digest(), c))
+        for i, club in zip(indexes, shuffled):
+            ordered[i] = club
     return ordered

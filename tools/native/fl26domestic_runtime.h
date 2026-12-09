@@ -1,12 +1,14 @@
 #ifndef FL26_DOMESTIC_RUNTIME_H
 #define FL26_DOMESTIC_RUNTIME_H
 
+#include "fl26domestic_draw.h"
+
 /* Builder contract v1. Every cup owns one competition/regulation, one graph
    template and one independent runner. The graph is re-identified with the
    sporting season; historical match records are never rewritten.
    Registration/date/cleanup behavior adapts the kcup implementation by
    Nissin in PR #156, commit 9ba3304b6df6f5e7be38db83981464b465bf4d3c. */
-#define DR_VERSION 1
+#define DR_VERSION 2
 #define DR_MAX_CUPS 32
 #define DR_MAX_DIVISIONS 8
 #define DR_MAX_GRAPH 640
@@ -19,6 +21,8 @@ typedef struct {
   uint8_t european, rounds, divisions;
   uint16_t division_reg[DR_MAX_DIVISIONS], top[DR_MAX_DIVISIONS];
   uint8_t entry[DR_MAX_DIVISIONS];
+  uint8_t draw_random;
+  uint32_t draw_seed;
   uint16_t day[DR_MAX_ROUNDS], second[DR_MAX_ROUNDS], fill[DR_MAX_ROUNDS];
   uint8_t rules[DR_MAX_ROUNDS];
   uint32_t edition, cleaned_edition;
@@ -186,10 +190,10 @@ static int dr_register(domestic_runtime_cup* cup)
    membership, then appends any current members absent from it. */
 static int dr_refresh_clubs(domestic_runtime_cup* cup, uint32_t* words, uint32_t edition)
 {
-  if (edition == cup->graph_words[3]) return 1;
   unsigned count = words[4], cursor = 5;
   if (count < 2 || count > DK_MAX_CLUBS) return 0;
   uint32_t selected[DK_MAX_CLUBS];
+  uint8_t entries[DK_MAX_CLUBS];
   unsigned used = 0;
   for (unsigned d = 0; d < cup->divisions; d++) {
     uint32_t teams[DK_MAX_CLUBS];
@@ -198,17 +202,20 @@ static int dr_refresh_clubs(domestic_runtime_cup* cup, uint32_t* words, uint32_t
     if (n < top || top > count - used) return 0;
     for (unsigned i = 0; i < top; i++) {
       if (has_club(selected, used, teams[i])) return 0;
-      selected[used] = words[cursor++] = teams[i];
+      selected[used] = teams[i];
+      entries[used] = cup->entry[d];
+      used++;
     }
   }
   if (used != count) return 0;
+  if (cup->draw_random) dr_draw_shuffle(selected, entries, count, cup->draw_seed, edition);
+  for (unsigned i = 0; i < count; i++) words[cursor++] = selected[i];
   if (words[0] >= 2) {
     unsigned entry_cursor = 5 + count;
-    used = 0;
-    for (unsigned d = 0; d < cup->divisions; d++)
-      for (unsigned i = 0; i < cup->top[d]; i++)
-        words[entry_cursor + used++] = cup->entry[d];
-    if (used != count) return 0;
+    for (unsigned i = 0; i < count; i++) {
+      if (!entries[i]) return 0;
+      words[entry_cursor + i] = entries[i];
+    }
   }
   return 1;
 }
@@ -455,14 +462,16 @@ static void domestic_runtime_category(void* cat, uint16_t** vec, int before, uin
 
 __declspec(dllexport) int fl26_swiss_domestic_cups(const uint32_t* words, int count)
 {
-  if (g_base || !words || count < 9 || g_domestic_runtime_count == DR_MAX_CUPS) return -1;
+  if (g_base || !words || count < 11 || g_domestic_runtime_count == DR_MAX_CUPS) return -1;
   unsigned version = words[0], cid = words[1], reg = words[2], display = words[3], league = words[4];
   unsigned european = words[5], rounds = words[6], divisions = words[7];
+  unsigned draw_random = words[8];
   if (version != DR_VERSION || !cid || cid >= DOMESTIC_ID_LIMIT || !reg || reg >= DOMESTIC_ID_LIMIT
       || !display || !league || league >= DOMESTIC_ID_LIMIT || european > 1
-      || !rounds || rounds > DK_MAX_ROUNDS || !divisions || divisions > DR_MAX_DIVISIONS)
+      || !rounds || rounds > DK_MAX_ROUNDS || !divisions || divisions > DR_MAX_DIVISIONS
+      || draw_random > 1 || (!draw_random && words[9] != 0))
     return -1;
-  unsigned cursor = 8, arrays = 3 * divisions + 4 * rounds;
+  unsigned cursor = 10, arrays = 3 * divisions + 4 * rounds;
   if (count < (int)(cursor + arrays + 5)) return -1;
   domestic_runtime_cup pending = {0};
   pending.cid = (uint16_t)cid;
@@ -472,6 +481,8 @@ __declspec(dllexport) int fl26_swiss_domestic_cups(const uint32_t* words, int co
   pending.european = (uint8_t)european;
   pending.rounds = (uint8_t)rounds;
   pending.divisions = (uint8_t)divisions;
+  pending.draw_random = (uint8_t)draw_random;
+  pending.draw_seed = words[9];
   for (unsigned i = 0; i < divisions; i++) {
     unsigned dreg = words[cursor++], top = words[cursor++], entry = words[cursor++];
     if (!dreg || dreg >= DOMESTIC_ID_LIMIT || !top || top > DK_MAX_CLUBS

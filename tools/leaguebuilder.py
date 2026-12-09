@@ -3419,7 +3419,10 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
         for src in sources:
             if not isinstance(src, dict):
                 raise BuildError("%s: invalid domestic division" % cup["code"])
-            key = set(src) - {"top", "entry_round"}
+            if "top" in src:
+                raise BuildError("%s: Top N division selection was removed from V1; select the complete division"
+                                 % cup["code"])
+            key = set(src) - {"entry_round"}
             row = None
             if key == {"original"} and type(src["original"]) is int:
                 row = original.get(src["original"])
@@ -3433,14 +3436,9 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
             if region is not None and source_region != region:
                 raise BuildError("%s: selected divisions must share the cup's domestic region" % cup["code"])
             region = source_region
-            top = src.get("top", clubs)
-            if type(top) is not int or not 1 <= top <= clubs:
-                raise BuildError("%s: Top N must be between 1 and %d" % (cup["code"], clubs))
             regs.add(reg)
             cids.add(cid)
             division = {"reg": reg, "cid": cid, "clubs": clubs}
-            if "top" in src:
-                division["top"] = top
             if "entry_round" in src:
                 if cup.get("format") != "knockout":
                     raise BuildError("%s: entry_round requires the knockout format" % cup["code"])
@@ -3453,11 +3451,11 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
             if role(region) in nationals or home_cup(regrow, regions, region):
                 raise BuildError("%s: a National Cup already occupies this role. Customize the original in place." % cup["code"])
             nationals.add(role(region))
-        cup["participant_count"] = sum(d.get("top", d["clubs"]) for d in divisions)
+        cup["participant_count"] = sum(d["clubs"] for d in divisions)
         try:
             if cup.get("format") == "knockout":
                 from domestic_knockout import plan_cohort_knockout
-                cup["knockout"] = plan_cohort_knockout([(d.get("top", d["clubs"]), d.get("entry_round", 1))
+                cup["knockout"] = plan_cohort_knockout([(d["clubs"], d.get("entry_round", 1))
                                                       for d in divisions])
             elif cup.get("format") == "groups_knockout":
                 from domestic_groups import plan_groups
@@ -3470,9 +3468,11 @@ def plan_domestic_participants(advanced_cups, recipe, base, out, regrow, regions
                     cup["round_rules"] = rules
                 if "round_dates" in cup:
                     cup["round_dates"] = round_dates(cup["round_dates"], rules)
-            if "draw" in cup:
+            if cup.get("format"):
                 from domestic_rules import draw_settings
-                cup["draw"] = draw_settings(cup["draw"])
+                default = "division_balanced" if cup["format"] == "groups_knockout" else "fixed"
+                cup["draw"] = draw_settings(cup.get("draw") or {"method": default},
+                                            format=cup["format"])
             if "group_dates" in cup:
                 from domestic_rules import group_date_settings
                 cup["group_dates"] = group_date_settings(cup["group_dates"], cup["groups_plan"]["group_matchdays"])

@@ -23,7 +23,7 @@ def make_cup(code, sizes, *, entries=None, legs=1, display_region=29):
         "participant_count": sum(sizes),
         "divisions": [
             {"reg": 10 + i, "cid": 100 + i, "clubs": size,
-             "top": size, "entry_round": entry}
+             "entry_round": entry}
             for i, (size, entry) in enumerate(zip(sizes, entries))
         ],
         "knockout": bracket,
@@ -111,6 +111,27 @@ class KnockoutShapes(unittest.TestCase):
         self.assertEqual(first[3], 2026)
         self.assertEqual(next_edition[3], 2027)
         self.assertEqual(first[4:], next_edition[4:])
+
+    def test_runtime_packet_preserves_random_draw_for_annual_native_redraw(self):
+        cup = make_cup("FL_ADV_RANDOM", [8])
+        cup["draw"] = {"method": "random", "seed": 91}
+        cohorts = [(10, list(range(1, 9)))]
+        dates = runtime_dates(cup, Season(2026, True))
+        words = cup_packet(cup, 200, 200, cohorts, dates)
+        self.assertEqual(words[0], RUNTIME_VERSION)
+        self.assertEqual(words[8:10], [1, 91])
+        self.assertEqual(words[10], 10)  # first division starts after draw header
+
+    def test_runtime_packet_rejects_removed_draw_and_incomplete_division(self):
+        cup = make_cup("FL_ADV_LEGACY", [8])
+        cohorts = [(10, list(range(1, 9)))]
+        dates = runtime_dates(cup, Season(2026, True))
+        cup["draw"] = {"method": "regional", "regions": {}}
+        with self.assertRaisesRegex(ValueError, "fixed or random"):
+            cup_packet(cup, 200, 200, cohorts, dates)
+        cup["draw"] = {"method": "fixed"}
+        with self.assertRaisesRegex(ValueError, "membership changed"):
+            selected_cohorts(cup, {100: list(range(1, 8))})
 
     def test_world_line_rejects_empty_contract(self):
         with self.assertRaisesRegex(ValueError, "empty"):

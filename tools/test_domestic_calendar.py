@@ -11,7 +11,7 @@ import unittest
 from domestic_calendar import Capacity, Commitment, Season, cup_calendar, group_dates, runner_dates, schedule_cups
 from domestic_groups import plan_groups
 from domestic_knockout import plan_cohort_knockout, plan_knockout
-from domestic_rules import RULE_NEUTRAL, draw_clubs, round_rules
+from domestic_rules import draw_clubs, round_rules
 import leaguebuilder as B
 
 
@@ -52,54 +52,49 @@ class MatchRulesAndCalendar(unittest.TestCase):
             schedule_cups([planned], [], Capacity(**(vars(CAPACITY) | {"dates_per_vector": 21})))
 
     def test_groups_and_mixed_legs_keep_the_slice_9_envelope(self):
-        for legs, matches, matchdays in ((1, 141, 5), (2, 261, 10)):
-            spec = {"groups": 8, "size": 6, "legs": legs, "qualifiers": 2}
-            rules = [{}, {"legs": 2}, {"legs": 2}, {"venue": "neutral", "extra_time": False}]
+        for legs in (1, 2):
+            spec = {"legs": legs, "qualifiers": 2}
+            rules = [{}, {"legs": 2}, {"legs": 2}, {"extra_time": False}, {}]
             plan = cup_calendar(cup("Groups", 48, spec=spec, rules=rules), Season(2027, False), range(1, 49))
-            self.assertEqual((plan.matches, len(plan.events), plan.dates), (matches, matchdays + 6, 8 * matchdays + 6))
+            self.assertEqual(plan.events[0].matches, 24)
+            self.assertLessEqual(plan.matches, 600)
             actual = runner_dates(plan, schedule_cups([plan], [], CAPACITY))
-            self.assertTrue(actual[-1][2] & RULE_NEUTRAL)
-        with self.assertRaisesRegex(ValueError, "64 clubs selected, 64 places configured.*limit is 48 clubs"):
-            cup("Groups", 64, spec={"groups": 8, "size": 8, "legs": 1, "qualifiers": 2})
+            self.assertEqual(actual[-1][2], 1 | 8 | 16)
+        with self.assertRaisesRegex(ValueError, "multiple of four"):
+            cup("Groups", 63, spec={"legs": 1, "qualifiers": 2})
 
-    def test_two_methods_and_neutral_venue_on_either_leg_format(self):
+    def test_two_tie_break_methods_and_automatic_home_order(self):
         for legs in (1, 2):
             for extra_time in (True, False):
                 with self.subTest(legs=legs, extra_time=extra_time):
-                    rules = [{"legs": legs, "venue": "neutral", "extra_time": extra_time}]
+                    rules = [{"legs": legs, "extra_time": extra_time}]
                     model = cup_calendar(cup("Final", 2, rules=rules), Season(2027, True), [1, 2])
                     dates = runner_dates(model, schedule_cups([model], [], CAPACITY))
                     self.assertEqual(bool(dates[0][1]), legs == 2)
-                    self.assertTrue(dates[0][2] & RULE_NEUTRAL)
-                    self.assertEqual(dates[0][2], 1 | RULE_NEUTRAL | 16 | (8 if extra_time else 0))
+                    self.assertEqual(dates[0][2], 1 | 16 | (8 if extra_time else 0))
                     rules[0]["penalties"] = False
                     with self.assertRaisesRegex(ValueError, "Penalties are required"):
                         cup_calendar(cup("Final", 2, rules=rules), Season(2027, True), [1, 2])
+        for venue in ("neutral", "away_home"):
+            with self.assertRaisesRegex(ValueError, "automatic"):
+                round_rules([{"venue": venue}], 1)
 
-    def test_draw_seed_regions_and_staggered_eligibility(self):
+    def test_fixed_random_and_staggered_draw_contracts(self):
         plan = plan_knockout(22)
         clubs = list(range(1, 23))
         entries = [1] * 22
-        regions = {c: ("North" if c <= 11 else "South") for c in clubs}
-        seeded = draw_clubs(clubs, entries, plan, {"method": "seeded"})
-        self.assertEqual(seeded, clubs)
-        draw = draw_clubs(clubs, entries, plan, {"method": "regional"}, regions)
-        self.assertEqual(draw_clubs(clubs, entries, plan, {"method": "regional", "regions": regions}), draw)
-        self.assertEqual(set(draw), set(clubs))
-        for a, b in plan["rounds"][0]["ties"]:
-            self.assertEqual(regions[draw[a - 1]], regions[draw[b - 1]])
-        used_refs = {ref for pair in plan["rounds"][0]["ties"] for ref in pair}
-        self.assertEqual(len(used_refs), 12)
-        self.assertTrue({1, 12} <= {club for i, club in enumerate(draw, 1) if i not in used_refs})
-        with self.assertRaisesRegex(ValueError, "cannot fit"):
-            draw_clubs(clubs[:16], entries[:16], plan_knockout(16), {"method": "regional"}, regions)
+        self.assertEqual(draw_clubs(clubs, entries, plan, {"method": "fixed"}), clubs)
         stages = [1] * 13 + [2] * 9
         bracket = plan_cohort_knockout([(13, 1), (9, 2)])
-        settings = {"method": "shuffle", "seed": 421}
+        settings = {"method": "random", "seed": 421}
         a = draw_clubs(clubs, stages, bracket, settings)
         self.assertEqual(a, draw_clubs(clubs, stages, bracket, settings))
         self.assertEqual(set(a[13:]), set(clubs[13:]))
         self.assertNotEqual(a, draw_clubs(clubs, stages, bracket, dict(settings, seed=422)))
+        for removed in ({"method": "seeded"}, {"method": "regional", "regions": {}},
+                        {"method": "shuffle", "seed": 1}):
+            with self.assertRaisesRegex(ValueError, "fixed or random"):
+                draw_clubs(clubs, entries, plan, removed)
         with self.assertRaisesRegex(ValueError, "Invalid legs"):
             round_rules([{"legs": 3}], 1)
 
@@ -137,7 +132,7 @@ class MatchRulesAndCalendar(unittest.TestCase):
 
     def test_group_date_splitting_and_south_american_congestion(self):
         season = Season(2027, False)
-        spec = {"groups": 4, "size": 4, "legs": 2, "qualifiers": 2}
+        spec = {"legs": 2, "qualifiers": 2}
         fixture = cup("South", 16, spec=spec)
         league = B.cal_layout("Fixture", 16, 0, 0, False, True)
         booked = [Commitment("Split league", season.offset(d), frozenset({1}), 2)
@@ -156,13 +151,13 @@ class MatchRulesAndCalendar(unittest.TestCase):
         for day in groups[:6]:  # the group containing the club booked above
             self.assertTrue(all(abs(day - match.day) >= 3 for match in booked))
 
-    def test_recipe_manual_legs_across_new_year(self):
+    def test_removed_recipe_dates_are_not_reinterpreted(self):
         season = Season(2026, True)
         fixture = cup("TwoLegs", 2, rules=[{"legs": 2}])
         fixture["round_dates"] = [[363, 2]]
-        planned = cup_calendar(fixture, season, [1, 2])
-        dates = runner_dates(planned, schedule_cups([planned], [], CAPACITY))
-        self.assertEqual(dates[0][:2], (season.offset(363), season.offset(2)))
+        from domestic_rules import validate_phase_options
+        with self.assertRaisesRegex(ValueError, "Manual round dates"):
+            validate_phase_options({"format": "knockout", "round_dates": fixture["round_dates"]})
 
     def test_joint_european_cups_share_commitment_snapshot(self):
         season = Season(2026, True)
@@ -189,7 +184,7 @@ class MatchRulesAndCalendar(unittest.TestCase):
         booked.extend(Commitment("Promotion playoff", start + d, frozenset({1}), 1) for d in (309, 313, 320))
         # A continental draw on the same world date need not block a League Two club.
         booked.append(Commitment("Continental fixtures", start + 42, frozenset({500}), 6))
-        rules = [{}] * 5 + [{"legs": 2}, {"venue": "neutral"}]
+        rules = [{}] * 5 + [{"legs": 2}, {}]
         carabao = cup("Carabao", 92, cohorts=CARABAO, rules=rules)
         preferred = {("Carabao", r, leg): start + d for (r, leg), d in zip(
             [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (5, 2), (6, 1)],
@@ -212,18 +207,18 @@ class MatchRulesAndCalendar(unittest.TestCase):
 
 
 def run_native():
-    zig = os.environ.get("ZIG") or shutil.which("zig")
-    if not zig:
-        raise SystemExit("Zig is required for the native match-rule fixture")
-    plan = cup("Native", 4, rules=[{"legs": 2, "venue": "away_home", "extra_time": False},
-                                  {"venue": "neutral"}])
-    plan["round_dates"] = [[95, 102], [109]]
-    calendar = cup_calendar(plan, Season(2027, False), [11, 12, 13, 14])
-    dates = runner_dates(calendar, schedule_cups([calendar], [], CAPACITY))
+    direct = os.environ.get("CC")
+    zig = os.environ.get("ZIG") or (None if direct else shutil.which("zig"))
+    if not direct and not zig:
+        raise SystemExit("CC or Zig is required for the native match-rule fixture")
+    compiler = [direct] if direct else [zig, "cc"]
+    season = Season(2027, False)
+    dates = [(season.offset(95), season.offset(102), 1 | 2 | 16),
+             (season.offset(109), 0, 1 | 4 | 8 | 16)]
     source = Path(__file__).resolve().parent / "native" / "test_domestic_rules.c"
     with tempfile.TemporaryDirectory(prefix="domestic-rules-") as folder:
         exe = Path(folder) / "domestic_rules.exe"
-        subprocess.run([zig, "cc", "-O2", "-fno-sanitize=undefined", str(source), "-o", str(exe)], check=True)
+        subprocess.run([*compiler, "-O2", "-fno-sanitize=undefined", str(source), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], input="\n".join(" ".join(map(str, row)) for row in dates) + "\n",
                        text=True, check=True)
 

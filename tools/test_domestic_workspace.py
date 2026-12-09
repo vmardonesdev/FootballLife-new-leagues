@@ -170,62 +170,46 @@ def run():
         ok("single-leg returns have no date editor and show Not applicable",
            editor.round_controls[0][2] is None and editor.date_rows.cellWidget(0, 2).currentWidget().text() == "Not applicable"
            and editor.date_rows.isColumnHidden(2))
-        editor.draw_choice.choices["regional"].setChecked(True)
+        editor.draw_choice.choices["random"].setChecked(True)
+        editor.seed.setValue(42)
         complete(editor, queued)
-        ok("regional setup requires club-region evidence", "Load a club-region map" in editor.summary.text())
+        ok("random knockout draw stores a deterministic seed and removes regional and manual-pot controls",
+           editor.requests[ORIGINAL.code]["draw"] == {"method": "random", "seed": 42}
+           and not hasattr(editor, "load_regions"))
         ok("draw validation changes retain round controls and do not rerun Builder",
            editor.round_controls is controls_before and D.competition_preview.call_count == 1)
         with patch.object(editor, "plan_inputs", return_value=(*editor.plan_inputs(), "changed native table")):
             complete(editor, queued)
         ok("game table changes invalidate the reusable Builder shape", D.competition_preview.call_count == 2)
-        with tempfile.TemporaryDirectory(prefix="domestic-regions-") as folder:
-            path = Path(folder, "regions.json")
-            path.write_text(json.dumps({str(i): "North" if i <= 8 else "South" for i in range(1, 17)}), encoding="utf-8")
-            with patch.object(D, "pick_file", return_value=str(path)):
-                editor.load_regions.click()
-        complete(editor, queued)
-        ok("imported regions are stored with the draw and checked against opening entrants",
-           len(editor.requests[ORIGINAL.code]["draw"]["regions"]) == 16 and metric(editor, 1) == "15")
-
         editor.mode.choices["groups"].setChecked(True)
         editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
         complete(editor, queued)
-        ok("groups expose configuration, omit staggered entry and reuse planned counts",
+        ok("groups derive the group count, omit staggered entry and reuse planned counts",
            metric(editor, 1) == "31" and not editor.entry_controls
            and editor.flow.signature[0][0] == "Group stage")
         ok("valid group capacity is confirmed separately from the plan",
-           "All selected clubs fit" in editor.group_status.text() and not editor.knockout_section.isHidden())
-        editor.group_boxes["size"].setValue(3)
-        ok("a group capacity shortfall reports how many clubs still need places",
-           "4 clubs still need places" in editor.group_status.text() and editor.knockout_section.isHidden())
-        editor.group_boxes["qualifiers"].setValue(4)
-        ok("qualifiers above group size report the correction",
-           "qualifiers per group to no more" in editor.group_status.text())
+           "4 groups of four" in editor.group_status.text() and not editor.knockout_section.isHidden()
+           and set(editor.group_boxes) == {"qualifiers", "legs"}
+           and not editor.group_date_rows.isVisible())
+        editor.group_boxes["qualifiers"].setValue(1)
         editor.group_boxes["qualifiers"].setValue(2)
-        editor.group_boxes["size"].setValue(5)
-        complete(editor, queued)
-        ok("infeasible group configuration exposes a planner diagnostic", "every selected club" in editor.summary.text())
-        ok("invalid groups show actionable capacity guidance and hide the empty knockout section",
-           "group places" in editor.group_status.text() and editor.knockout_section.isHidden()
-           and ORIGINAL.code not in editor.summary.text())
-        ok("invalid diagram explains the selected field and configured group capacity",
-           "16 clubs selected, 20 places configured" in editor.flow.signature[0][1])
+        ok("removed manual group size and date controls are absent",
+           "group_dates" not in editor.requests[ORIGINAL.code]
+           and not editor.date_rows.isVisible())
         before = deepcopy(app.project.recipe)
         page.apply_section(section)
         ok("Apply retains invalid drafts atomically", app.project.recipe == before and bool(editor.dirty_keys()))
-        editor.group_boxes["size"].setValue(4)
+        editor.group_boxes["qualifiers"].setValue(1)
         editor.check_plan()
         old_work, old_done = queued.pop(0)
         editor.group_boxes["legs"].setCurrentIndex(1)
         old_done(old_work(None))
         ok("late worker results are discarded after an edit", not editor._plans)
         complete(editor, queued)
-        ok("double round robin refreshes planned match and date totals", metric(editor, 1) == "55")
-        editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
-        editor.group_date_rows.cellWidget(0, 1).edit.setDate(D.CupDate.year.addDays(30))
-        complete(editor, queued)
-        ok("manual group dates use the same calendar plan and overview", "Manual dates" in editor.summary.text()
-           and editor.requests[ORIGINAL.code]["group_dates"] == [30, None, None, None, None, None])
+        ok("double round robin refreshes planned match and date totals", metric(editor, 1) == "51")
+        ok("group scheduling remains internal and automatically allocated",
+           "Automatic calendar" in editor.summary.text()
+           and "group_dates" not in editor.requests[ORIGINAL.code])
         if target := os.environ.get("DOMESTIC_SNAPSHOT"):
             editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
             qa.processEvents()
@@ -244,38 +228,32 @@ def run():
            and added.startswith("FL_ADV_") and added != ORIGINAL.code)
         lower = next(item for item in editor.division_controls if item[0] == LOWER)
         lower[1].setChecked(True)
-        lower[2].setValue(6)
         editor.mode.choices["staggered"].setChecked(True)
         editor.entry_controls[LOWER.source].setCurrentIndex(1)
         editor.tabs.setCurrentIndex(D.ROUNDS_TAB)
         complete(editor, queued)
-        ok("Best Placed Teams uses a bounded numeric count and preserves the planner source", metric(editor, 0) == "22"
-           and editor.requests[added]["divisions"][1] == {"added": "Primera B", "top": 6, "entry_round": 2}
-           and "6 enter: Primera B" in editor.flow.signature[1][2:] and lower[2].number.maximum() == LOWER.clubs
-           and lower[2].mode.currentText() == "Best Placed Teams")
+        ok("complete divisions participate and staggered entry remains per division", metric(editor, 0) == "28"
+           and editor.requests[added]["divisions"][1] == {"added": "Primera B", "entry_round": 2}
+           and "12 enter: Primera B" in editor.flow.signature[1][2:] and lower[2] == LOWER.clubs)
         ok("entry round popup uses the seven-row vertical bound",
            editor.entry_controls[LOWER.source].maxVisibleItems() == 7)
         ok("participant capacity is visible and tracks selected divisions",
-           "22 / 128 participants" in editor.participant_total.text() and "2 divisions" in editor.participant_total.text())
-        editor.draw_choice.choices["shuffle"].setChecked(True)
+           "28 / 128 participants" in editor.participant_total.text() and "2 divisions" in editor.participant_total.text())
+        editor.draw_choice.choices["random"].setChecked(True)
         editor.seed.setValue(42)
         editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
         rule_editor, first, second = editor.round_controls[0]
-        legs, venue = rule_editor.legs, rule_editor.venue
+        legs = rule_editor.legs
         legs.setCurrentIndex(legs.findData(2))
         second = editor.round_controls[0][2]
-        venue.setCurrentIndex(venue.findData("neutral"))
-        ok("automatic dates disable individual reset actions", not first.reset.isEnabled() and not second.reset.isEnabled())
-        first.edit.setDate(D.CupDate.year.addDays(8))
-        second.edit.setDate(D.CupDate.year.addDays(10))
+        ok("round rules expose automatic home order without venue or manual date controls",
+           not hasattr(rule_editor, "venue") and not editor.date_rows.isVisible())
         complete(editor, queued)
-        ok("rules, draw and manual dates reach planner validation", "preceding rounds or legs" in editor.summary.text()
+        ok("two-legged random-draw rules reach planner validation", editor.validation_status.text() == "Valid offline plan"
            and editor.requests[added]["draw"]["seed"] == 42)
-        editor.round_controls[0][2].edit.setDate(D.CupDate.year.addDays(11))
         editor.tree.setCurrentItem(editor.items[ORIGINAL.key])
         ok("switching competition and tabs preserves drafts", editor.requests[ORIGINAL.code]["group_stage"]["legs"] == 2
            and added in editor.requests)
-        complete(editor, queued)
         page.apply_section(section)
         qa.processEvents()
         applied = deepcopy(app.project.recipe)
@@ -384,7 +362,7 @@ def transitions():
             editor.opt_in.setCurrentIndex(editor.opt_in.findData(False))
         ok("cancel restores the checkbox and keeps the advanced draft", editor.opt_in.currentData()
            and editor.requests[ORIGINAL.code]["divisions"] == [{"original": 67, "entry_round": 1}])
-        editor.set_field("draw", {"method": "shuffle", "seed": 42})
+        editor.set_field("draw", {"method": "random", "seed": 42})
         editor.check_plan()
         work, done = queued.pop()
         with patch.object(D.DomesticEditor, "confirm_format_switch", return_value=True):
@@ -401,28 +379,15 @@ def transitions():
         legs = editor.round_controls[0][0].legs
         legs.setCurrentIndex(legs.findData(2))
         editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
-        first, second = editor.round_controls[0][-2:]
-        first.edit.setDate(D.CupDate.year.addDays(8))
-        second.edit.setDate(D.CupDate.year.addDays(11))
-        ok("manual dates enable individual reset actions", first.reset.isEnabled() and second.reset.isEnabled())
-        schedule = deepcopy(editor.requests[ORIGINAL.code]["round_dates"])
+        ok("automatic scheduling has no manual date controls",
+           not editor.date_rows.isVisible() and "round_dates" not in editor.requests[ORIGINAL.code])
         editor.reset_rounds()
-        complete(editor, queued)
-        ok("resetting rules preserves saved return-leg dates and reports an actionable conflict",
-           editor.requests[ORIGINAL.code]["round_dates"] == schedule
-           and "saved return date with single-leg rules" in editor.summary.text()
-           and not editor.date_rows.isColumnHidden(2)
-           and "Conflict" in editor.date_rows.cellWidget(0, 2).currentWidget().text()
-           and "Saved date conflict" in editor.date_rows.cellWidget(0, 2).currentWidget().toolTip())
-        legs = editor.round_controls[0][0].legs
-        legs.setCurrentIndex(legs.findData(2))
-        rules = deepcopy(editor.requests[ORIGINAL.code]["round_rules"])
-        editor.reset_dates()
-        complete(editor, queued)
-        ok("restoring automatic dates does not reset the round rules",
-           editor.requests[ORIGINAL.code]["round_rules"] == rules
-           and "round_dates" not in editor.requests[ORIGINAL.code])
-        editor.set_field("draw", {"method": "shuffle", "seed": 7})
+        editor.check_plan()
+        ok("resetting rules keeps the automatic calendar contract",
+           "round_rules" not in editor.requests[ORIGINAL.code]
+           and "round_dates" not in editor.requests[ORIGINAL.code]
+           and "Automatic calendar" in editor.summary.text())
+        editor.set_field("draw", {"method": "random", "seed": 7})
         editor.check_plan()
         work, done = queued.pop()
         page.retire_domestic()
@@ -729,7 +694,6 @@ def bulk_round_rules():
         prior_controls = editor.round_controls
         rules = editor.default_rules
         rules.legs.setCurrentIndex(rules.legs.findData(2))
-        rules.venue.setCurrentIndex(rules.venue.findData("neutral"))
         rules.method.setCurrentIndex(rules.method.findData("direct"))
         version = editor._version
         start = perf_counter()
@@ -747,24 +711,8 @@ def bulk_round_rules():
            any("116 clubs · 52 ties · 104 matches" in label.text() for label in editor.round_cards.findChildren(QLabel))
            and any("12 byes" in label.text() for label in editor.round_cards.findChildren(QLabel)))
         editor.tabs.setCurrentIndex(D.CALENDAR_TAB)
-        editor.round_controls[0][-1].edit.setDate(D.CupDate.year.addDays(54))
-        saved_dates = deepcopy(editor.requests[ORIGINAL.code]["round_dates"])
-        editor.reset_round(0)
-        complete(editor, queued)
-        saved_rules = editor.requests[ORIGINAL.code]["round_rules"]
-        ok("individual reset restores only the selected rules and keeps calendar conflict visible",
-           saved_rules[0] == D.round_rules(None, 1)[0] and all(rule == rules.rule() for rule in saved_rules[1:])
-           and editor.requests[ORIGINAL.code]["round_dates"] == saved_dates
-           and editor.validation_status.text() == "Invalid plan"
-           and "saved return date" in editor.summary.text())
-        rules.legs.setCurrentIndex(rules.legs.findData(1))
-        editor.apply_defaults.click()
-        complete(editor, queued)
-        ok("bulk rule changes preserve saved manual dates on validation failure",
-           editor.requests[ORIGINAL.code]["round_dates"] == saved_dates
-           and editor.validation_status.text() == "Invalid plan")
-        editor.reset_dates()
-        complete(editor, queued)
+        ok("calendar tab is presentation-only and has no manual date fields",
+           not editor.date_rows.isVisible() and "round_dates" not in editor.requests[ORIGINAL.code])
         saved_rules = editor.requests[ORIGINAL.code]["round_rules"]
         saved_rules[0]["penalties"] = False
         editor.edited(remount=True)

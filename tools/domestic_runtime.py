@@ -2,9 +2,9 @@
 
 from domestic_calendar import Capacity, Season, cup_calendar, runner_dates, schedule_cups
 from domestic_knockout import cohort_payload
-from domestic_rules import round_rules
+from domestic_rules import draw_settings, round_rules
 
-RUNTIME_VERSION = 1
+RUNTIME_VERSION = 2
 MAX_DIVISIONS = 8
 DEFAULT_EUROPEAN_DAYS = (256, 287, 291, 314, 326, 340, 356)
 DEFAULT_CALENDAR_DAYS = (65, 107, 149, 191, 233, 275, 317)
@@ -29,11 +29,9 @@ def selected_cohorts(cup, memberships):
             if team not in seen:
                 ordered.append(team)
                 seen.add(team)
-        top = division.get("top", division["clubs"])
-        if len(ordered) < top:
-            raise ValueError("Division %d has %d clubs, needs %d" %
-                             (division["reg"], len(ordered), top))
-        cohorts.append((division["reg"], ordered[:top]))
+        if len(ordered) != division["clubs"]:
+            raise ValueError("Division %d membership changed after planning" % division["reg"])
+        cohorts.append((division["reg"], ordered))
     return cohorts
 
 
@@ -114,11 +112,14 @@ def cup_packet(cup, cid, reg, cohorts, dates, *, regions=None, european=True):
     bracket = cup["knockout"]
     if len(dates) != len(bracket["rounds"]):
         raise ValueError("Advanced cup needs one runtime date record per round")
-    graph = cohort_payload(cup, cid, reg, 2026, cohorts, regions=regions)
+    draw = draw_settings(cup.get("draw") or {"method": "fixed"}, format=cup.get("format"))
+    graph_cup = {key: value for key, value in cup.items() if key != "draw"}
+    graph = cohort_payload(graph_cup, cid, reg, 2026, cohorts, regions=regions)
     words = [RUNTIME_VERSION, cid, reg, cup["display_region"], divisions[0]["reg"],
-             int(bool(european)), len(bracket["rounds"]), len(divisions)]
+             int(bool(european)), len(bracket["rounds"]), len(divisions),
+             0 if draw["method"] == "fixed" else 1, draw.get("seed", 0)]
     for division in divisions:
-        words.extend((division["reg"], division.get("top", division["clubs"]),
+        words.extend((division["reg"], division["clubs"],
                       division.get("entry_round", 1)))
     for day, second, fill, rules in dates:
         if not (0 <= day < 365 and 0 <= second < 365 and 0 <= fill < 365
@@ -137,7 +138,7 @@ def world_line(words):
     return "domestic_cup data=" + ",".join(map(str, words))
 
 
-def world_lines(cups, owners, memberships, *, european_by_region):
+def world_lines(cups, owners, memberships, *, european_by_region, commitments=(), capacity=None):
     """Build all per-cup contracts after table staging."""
     prepared = []
     for cup in cups:
@@ -148,7 +149,8 @@ def world_lines(cups, owners, memberships, *, european_by_region):
         european = bool(european_by_region.get(cup["display_region"], True))
         season = Season(2026, european)
         prepared.append((cup, cohorts, european, season))
-    dates = runtime_dates_many([row[0] for row in prepared], [row[3] for row in prepared])
+    dates = runtime_dates_many([row[0] for row in prepared], [row[3] for row in prepared],
+                               commitments=commitments, capacity=capacity)
     lines = []
     for (cup, cohorts, european, _season), cup_dates in zip(prepared, dates):
         regions = cup.get("draw", {}).get("regions")

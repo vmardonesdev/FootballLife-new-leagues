@@ -175,10 +175,10 @@ class StaggeredKnockout(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "8 played rounds"):
             plan_cohort_knockout([(32, 1)] * 3 + [(32, 4)])
 
-    def test_original_and_added_divisions_preserve_identity_and_selection(self):
+    def test_original_and_added_divisions_preserve_identity_and_complete_entries(self):
         request = {"kind": "national", "code": "CHILE_D1_CUP", "original": {"cid": 56, "reg": 68},
                    "format": "knockout", "divisions": [{"added": "Lower"},
-                                                        {"original": 67, "top": 9, "entry_round": 2}]}
+                                                        {"original": 67, "entry_round": 2}]}
         regs = {67: regulation(55, 67, "Top", 12, league=True), 68: regulation(56, 68, "Cup", 32)}
         comps = competition(55, "CHILE_D1_LEAGUE") + competition(56, "CHILE_D1_CUP")
         regions = {55: 18, 56: 18}
@@ -196,22 +196,25 @@ class StaggeredKnockout(unittest.TestCase):
                 B.plan_domestic_participants([{"code": request["code"], "cid": 56}],
                                              recipe, None, added, regs, regions)
         cup = cups[0]
-        self.assertEqual(cup["participant_count"], 22)
-        self.assertEqual(cup["knockout"], plan_cohort_knockout([(13, 1), (9, 2)]))
+        self.assertEqual(cup["participant_count"], 25)
+        self.assertEqual(cup["knockout"], plan_cohort_knockout([(13, 1), (12, 2)]))
         words = knockout_payload(cup, owners, 68, 2027, current, prior)
-        self.assertEqual(words[:5], [2, 56, 68, 2027, 22])
-        self.assertEqual(words[5:27], [*range(1, 14), *range(25, 16, -1)])
-        self.assertEqual(words[27:49], [1] * 13 + [2] * 9)
-        with self.assertRaisesRegex(ValueError, "previous-edition"):
-            knockout_payload(cup, owners, 68, 2027, current)
+        self.assertEqual(words[:5], [2, 56, 68, 2027, 25])
+        self.assertEqual(words[5:30], [*range(1, 14), *range(15, 27)])
+        self.assertEqual(words[30:55], [1] * 13 + [2] * 12)
+        removed = dict(request, divisions=[{"added": "Lower"}, {"original": 67, "top": 9}])
+        with self.assertRaisesRegex(B.BuildError, "Top N"):
+            B.plan_advanced_domestic_cups({"advanced_domestic_cups": [removed]}, comps, regs, regions)
         B.require_advanced_domestic_cup_runtime(cups, fl27=True)
 
 
 def run_native():
     root = Path(__file__).resolve().parent / "native"
-    zig = os.environ.get("ZIG") or shutil.which("zig")
-    if not zig:
-        raise SystemExit("Zig is required for the native knockout fixture")
+    direct = os.environ.get("CC")
+    zig = os.environ.get("ZIG") or (None if direct else shutil.which("zig"))
+    if not direct and not zig:
+        raise SystemExit("CC or Zig is required for the native knockout fixture")
+    compiler = [direct] if direct else [zig, "cc"]
     lines = [str(len(FIELDS))]
     for i, count in enumerate(FIELDS):
         cup, owners, current = fixture(count, cid=56 + i, reg=68 + i)
@@ -219,11 +222,11 @@ def run_native():
         lines.append(" ".join(map(str, [len(words), *words])))
     with tempfile.TemporaryDirectory(prefix="domestic-knockout-") as folder:
         exe = Path(folder) / "domestic_knockout.exe"
-        subprocess.run([zig, "cc", "-O2", "-fno-sanitize=undefined",
+        subprocess.run([*compiler, "-O2", "-fno-sanitize=undefined",
                         str(root / "test_domestic_knockout.c"), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], input="\n".join(lines) + "\n", text=True, check=True)
         runner = Path(folder) / "domestic_runner.exe"
-        subprocess.run([zig, "cc", "-O2", "-fno-sanitize=undefined",
+        subprocess.run([*compiler, "-O2", "-fno-sanitize=undefined",
                         str(root / "test_domestic_runner.c"), "-o", str(runner)], check=True)
         for args in ([], ["wide"]):
             subprocess.run([str(runner), *args], check=True)
