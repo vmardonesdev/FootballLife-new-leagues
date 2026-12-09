@@ -46,6 +46,13 @@ all six is in [docs/developers/fork/modules.md](../../docs/developers/fork/modul
   a season's end, read back after a restart or a load (0.2.4, B49; `test_state_keep.c` checks
   it offline).
 
+The Stage 1 Advanced domestic-cup engine is also in `fl26swiss.dll`. Its Builder contract is
+described in [domestic-runtime-stage1.md](../../docs/developers/fork/domestic-runtime-stage1.md).
+The `kcup` implementation from PR #156 (`9ba3304b6df6f5e7be38db83981464b465bf4d3c`, Nissin)
+is the source for registration, native match creation, date vectors, winner reads and edition
+cleanup. `test_domestic_runtime.c` checks the independent-cup contract; the existing ownership,
+door and runner harnesses cover the surrounding handoff and progression.
+
 None has third-party code or any network access.
 
 ## The shipped binaries

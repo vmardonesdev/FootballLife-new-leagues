@@ -204,8 +204,7 @@ class StaggeredKnockout(unittest.TestCase):
         self.assertEqual(words[27:49], [1] * 13 + [2] * 9)
         with self.assertRaisesRegex(ValueError, "previous-edition"):
             knockout_payload(cup, owners, 68, 2027, current)
-        with self.assertRaisesRegex(B.BuildError, "planning only"):
-            B.require_advanced_domestic_cup_runtime(cups)
+        B.require_advanced_domestic_cup_runtime(cups, fl27=True)
 
 
 def run_native():

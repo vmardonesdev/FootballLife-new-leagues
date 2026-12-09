@@ -829,7 +829,7 @@ def domestic_owner_line(owners):
 
 
 def write_world(path, name, leagues, splits=(), uefa=(), uecl=(), ccups=(), qrounds=(), groups=(),
-                *, domestic_owners=None):
+                *, domestic_owners=None, domestic_cups=()):
     """leagues: list of dicts with 'id', any of KEYS, and 'name'; splits: (total, regular,
     [groups]) for the split seasons among them; uefa: (regulation, position, competition, alt)
     places; uecl: the Conference League's first-season team ids; ccups: the ccup lines as
@@ -839,6 +839,7 @@ def write_world(path, name, leagues, splits=(), uefa=(), uecl=(), ccups=(), qrou
     lines = [FORMAT, "world %s" % name]
     if domestic_owners:
         lines.append(domestic_owner_line(domestic_owners))
+    lines += list(domestic_cups)
     for L in leagues:
         parts = ["league %d" % L["id"]]
         parts += ["%s=%d" % (k, L[k]) for k in KEYS if L.get(k) is not None]

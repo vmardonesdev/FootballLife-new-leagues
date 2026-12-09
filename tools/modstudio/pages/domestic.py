@@ -1329,7 +1329,7 @@ class DomesticEditor(QWidget):
         return any(division.source == associated for division in self.divisions)
 
     def format_selector(self, form, advanced, switchable):
-        self.opt_in = choice(((False, _("Classic")), (True, _("Advanced · Planning only"))), advanced)
+        self.opt_in = choice(((False, _("Classic")), (True, _("Advanced"))), advanced)
         self.opt_in.setEnabled(switchable)
         self.opt_in.currentIndexChanged.connect(self.choose_format)
         form.addRow(_("Mode"), self.opt_in)

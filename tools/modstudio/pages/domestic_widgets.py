@@ -307,7 +307,7 @@ class FormatSwitchDialog(Dialog):
         self.form.addRow(hint(_("Keeps the competition identity, name, logo and qualification references.")))
         if advanced:
             self.form.addRow(hint(_("Review the proposed divisions, round rules and dates in the Advanced plan. The retained Classic configuration can be restored later.")))
-            self.form.addRow(QLabel(_("Planning only · Build is blocked while Advanced is enabled."), objectName="section"))
+            self.form.addRow(QLabel(_("Advanced knockout · FL27 Builder integration is enabled."), objectName="section"))
         else:
             self.form.addRow(hint(_("Reinstates the retained Classic participants, rules and dates. Applying this change discards this cup's Advanced plan, including custom groups, draw settings and dates.")))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -427,7 +427,7 @@ class AddCupDialog(Dialog):
     def fill_hosts(self, *_args):
         self.route = self.format_mode.currentData() or ""
         self.format_help.setText(
-            _("Advanced · Customize participants, rounds, groups, rules and scheduling. Football Life 2027 only. Planning only; Build is disabled.")
+            _("Advanced · Customize participants, knockout rounds, rules and scheduling. Football Life 2027 only.")
             if self.route.startswith("advanced:") else
             _("Classic · Uses the existing cup system and its supported restrictions.") if self.route else "")
         divisions = {division.source: division for division in self.editor.divisions}

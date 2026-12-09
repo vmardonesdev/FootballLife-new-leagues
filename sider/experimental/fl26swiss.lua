@@ -205,7 +205,7 @@ local function read_world(ctx)
   if not f then return nil end
   local leagues, splits, uefa, ccups, dlike, qrounds, lpres = {}, {}, {}, {}, {}, {}, {}
   local cq, caribbean, central_probe, leagues_probe
-  local domestic
+  local domestic, domestic_cups = nil, {}
   confed = {}
   cwc32 = nil
   seasonsum = {}
@@ -218,6 +218,17 @@ local function read_world(ctx)
         error("Domestic cups: duplicate ownership contract")
       end
       domestic = line
+    end
+    local dc = line:match("^%s*domestic_cup%s+data=([%d,]+)%s*$")
+    if dc then
+      local packet = {}
+      for value in dc:gmatch("%d+") do
+        local n = tonumber(value)
+        if n > 4294967295 then error("Domestic cups: runtime word exceeds uint32") end
+        packet[#packet + 1] = n
+      end
+      if #packet < 9 then error("Domestic cups: incomplete runtime contract") end
+      domestic_cups[#domestic_cups + 1] = packet
     end
     if line:match("^%s*leagues_probe%s") then
       local version, data = line:match("^%s*leagues_probe%s+([12])%s+data=([%d,]+)%s*$")
@@ -429,7 +440,7 @@ local function read_world(ctx)
   end
   f:close()
   return leagues, splits, uefa, ccups, dlike, qrounds, lpres, cq, caribbean, central_probe, leagues_probe,
-         domestic and parse_domestic_owners(domestic)
+         domestic and parse_domestic_owners(domestic), domestic_cups
 end
 
 -- `rcal <reg> <first> <last> <break from> <break to> <days> <also> [eu]` lines of the world file
@@ -693,28 +704,43 @@ local function declare_domestic_owners(h, owners)
   end
   local accepted = tonumber(ffi.cast("fl26_swiss_access_t", p)(buf, words))
   if accepted ~= #owners then error("Domestic cups: native registry rejected the ownership contract") end
-  for _, row in ipairs(owners) do
-    if row[3] == 1 then
-      local join = ffi.C.GetModuleHandleA("fl26join.dll")
-      local guard = join ~= nil and ffi.C.GetProcAddress(join, "fl26_join_domestic_guard") or nil
-      if guard == nil or ffi.C.GetProcAddress(h, "fl26_swiss_domestic_door") == nil then
-        error("Domestic cups: matching stock door handoff ABI required")
-      end
-      -- Probe only. An execution contract must be present before attaching a stock-refusal callback.
-      if tonumber(ffi.cast("int (*)(void*)", guard)(nil)) ~= 1 then
-        error("Domestic cups: stock fixture door is unavailable")
-      end
-      break
+end
+
+local function declare_domestic_cups(h, packets)
+  local p = ffi.C.GetProcAddress(h, "fl26_swiss_domestic_cups")
+  if p == nil then error("Domestic cups: matching execution ABI required") end
+  for _, packet in ipairs(packets) do
+    local buf = ffi.new("uint32_t[?]", #packet)
+    for i, value in ipairs(packet) do buf[i - 1] = value end
+    if tonumber(ffi.cast("fl26_swiss_domestic_cup_t", p)(buf, #packet)) ~= 1 then
+      error("Domestic cups: native runner rejected a cup contract")
     end
   end
-  error("Domestic cups: replacement execution is unavailable. Do not load this staged world.")
+end
+
+local function arm_domestic_door(h, owners)
+  local replace = false
+  for _, row in ipairs(owners) do replace = replace or row[3] == 1 end
+  if not replace then return end
+  local join = ffi.C.GetModuleHandleA("fl26join.dll")
+  local guard = join ~= nil and ffi.C.GetProcAddress(join, "fl26_join_domestic_guard") or nil
+  local door = ffi.C.GetProcAddress(h, "fl26_swiss_domestic_door")
+  if guard == nil or door == nil or tonumber(ffi.cast("int (*)(void*)", guard)(nil)) ~= 1 then
+    error("Domestic cups: matching stock fixture door is unavailable")
+  end
+  if tonumber(ffi.cast("int (*)(void*)", guard)(door)) ~= 1 then
+    error("Domestic cups: stock fixture door rejected the Advanced handoff")
+  end
 end
 
 function m.init(ctx)
-  local world, splits, uefa, ccups, dlike, qrounds, lpres, cq, caribbean, central_probe, leagues_probe, domestic = read_world(ctx)
+  local world, splits, uefa, ccups, dlike, qrounds, lpres, cq, caribbean, central_probe, leagues_probe,
+        domestic, domestic_cups = read_world(ctx)
   local regional = central_probe or leagues_probe or caribbean
   if domestic then
-    if cq or regional then error("Domestic cups: regional ownership coexistence is unavailable") end
+    if #domestic_cups ~= #domestic then
+      error("Domestic cups: every ownership claim needs one runtime contract")
+    end
     local owned_regs, owned_cids = {}, {}
     for _, claim in ipairs(domestic) do owned_cids[claim[1]], owned_regs[claim[2]] = true, true end
     local function check(reg, cid)
@@ -748,6 +774,7 @@ function m.init(ctx)
     typedef void (*fl26_swiss_uecl_t)(const uint32_t*, int);
     typedef void (*fl26_swiss_ko_tick_t)(void);
     typedef int  (*fl26_swiss_access_t)(const uint16_t*, int);
+    typedef int  (*fl26_swiss_domestic_cup_t)(const uint32_t*, int);
     typedef int  (*fl26_swiss_first_t)(const uint32_t*, int);
     typedef void (*fl26_swiss_wm_report_t)(uint32_t*);
     typedef int  (*fl26_swiss_concacaf_version_t)(void);
@@ -761,7 +788,11 @@ function m.init(ctx)
     if cq or regional then error("CONCACAF: could not load the matching fl26swiss.dll") end
     log(string.format("fl26swiss: LoadLibraryA failed (err %d): %s", tonumber(ffi.C.GetLastError()), dllpath)); return
   end
-  if domestic then declare_domestic_owners(h, domestic) end
+  if domestic then
+    declare_domestic_owners(h, domestic)
+    declare_domestic_cups(h, domestic_cups)
+    arm_domestic_door(h, domestic)
+  end
   local pi = ffi.C.GetProcAddress(h, "fl26_swiss_install")
   local pl = ffi.C.GetProcAddress(h, "fl26_swiss_log")
   local ps = ffi.C.GetProcAddress(h, "fl26_swiss_stats")

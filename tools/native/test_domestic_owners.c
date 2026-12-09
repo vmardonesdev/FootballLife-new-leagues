@@ -134,7 +134,7 @@ int main(int argc, char** argv)
     assert(fl26_swiss_domestic_owners(wrong_id, 5) == -1);
     assert(fl26_swiss_domestic_owners(wrong_flag, 5) == -1);
     assert(fl26_swiss_domestic_owners(NULL, 0) == -1);  /* no clearing or world switch */
-    assert(fl26_swiss_ccup(NULL, 0) == -1);
+    assert(fl26_swiss_ccup(NULL, 0) == 0);     /* unrelated continental registration is no longer globally blocked */
     assert(fl26_swiss_kcup(NULL, 0) == 0);
     assert(g_domestic_count == 2 && !g_nccup && !g_kc.on);
     assert(fl26_swiss_install(0, legacy_reg, 1) == DOMESTIC_STAGED_ONLY);

@@ -129,11 +129,11 @@ class DomesticCupIdentity(unittest.TestCase):
         with self.assertRaisesRegex(B.BuildError, "must be a list"):
             B.plan_advanced_domestic_cups({"advanced_domestic_cups": None}, None, None, None)
 
-    def test_build_refuses_a_planning_only_identity_before_runtime_or_io(self):
+    def test_build_refuses_an_incomplete_identity_before_runtime_or_io(self):
         for plan in ({"advanced_domestic_cups": self.resolve(self.original, self.new)},
                      {"settings": {"advanced_domestic_cups": [self.original]}}):
             with self.subTest(plan=plan), patch.object(B, "check_newlife_runtime") as runtime:
-                with self.assertRaisesRegex(B.BuildError, "planning only"):
+                with self.assertRaisesRegex(B.BuildError, "requires the knockout format and divisions"):
                     B.build(plan, None, None)
                 runtime.assert_not_called()
         with self.assertRaisesRegex(B.BuildError, "must be a list"):

@@ -73,7 +73,7 @@ class DomesticManagement(TestCase):
         self.assertEqual((planned[0]["name"], planned[0]["ownership"], planned[0]["participant_count"]),
                          ("Existing National Cup", "classic-planning", 12))
         self.assertEqual(recipe, before)
-        with self.assertRaisesRegex(B.BuildError, "planning only"):
+        with self.assertRaisesRegex(B.BuildError, "outside this stage"):
             B.require_advanced_domestic_cup_runtime([request], fl27=True)
         with patch.object(B.M, "load", return_value=b""):
             with self.assertRaisesRegex(B.BuildError, "ledger"):

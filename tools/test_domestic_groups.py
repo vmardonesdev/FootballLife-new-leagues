@@ -92,7 +92,7 @@ class DomesticGroups(unittest.TestCase):
             with self.assertRaisesRegex(B.BuildError, "entry_round requires the knockout format"):
                 B.plan_domestic_participants(cups, recipe, None, [], regs, regions)
         self.assertEqual((cups[0]["cid"], cups[0]["reg"], cups[0]["code"]), (56, 68, "CHILE_D1_CUP"))
-        with self.assertRaisesRegex(B.BuildError, "planning only"):
+        with self.assertRaisesRegex(B.BuildError, "outside this stage"):
             B.require_advanced_domestic_cup_runtime(cups)
 
     def test_group_payload_preserves_top_n_and_season_membership(self):

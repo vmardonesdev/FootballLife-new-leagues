@@ -463,9 +463,9 @@ def build_draft_transaction():
         return True
     editor = section["editor"] = SimpleNamespace(apply=apply_second)
     with patch("modstudio.pages.cups.error") as report, patch.object(app.project, "touch") as touch:
-        ok("planning-only advanced cups block Build without applying unrelated drafts",
+        ok("incomplete advanced cups block Build without applying unrelated drafts",
            not page.apply_build_drafts([(section, "Continental")], page)
-           and "planning only" in report.call_args.args[-1]
+           and "requires the knockout format" in report.call_args.args[-1]
            and before == app.project.recipe and section["editor"] is editor and not touch.called)
     page.close()
 

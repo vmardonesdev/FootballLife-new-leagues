@@ -28,10 +28,14 @@ function PROCS.fl26_swiss_domestic_owners(v, n)
   for i = 0, n - 1 do PAYLOAD[i + 1] = v[i] end
   return ACCEPTED
 end
-function PROCS.fl26_swiss_domestic_door() error("staged loader called the live door") end
+function PROCS.fl26_swiss_domestic_cups(v, n)
+  assert(n >= 9)
+  CALLS[#CALLS + 1] = "cup"
+  return 1
+end
+function PROCS.fl26_swiss_domestic_door() return 1 end
 function PROCS.fl26_join_domestic_guard(callback)
-  assert(callback == nil, "staged loader armed suppression")
-  CALLS[#CALLS + 1] = "probe"
+  CALLS[#CALLS + 1] = callback == nil and "probe" or "arm"
   return DOOR_READY
 end
 ffi = {
@@ -51,7 +55,7 @@ ffi = {
 @unittest.skipUnless(luajit21, "requires Lupa with LuaJIT 2.1")
 class DomesticOwnerLoader(unittest.TestCase):
     def init_world(self, *, owners=None, lines=(), accepted=2, abi=True, join=True, door=True,
-                   guard_abi=True, repeat=1):
+                   guard_abi=True, repeat=1, cups=True):
         lua = luajit21.LuaRuntime()
         lua.execute(MOCK)
         g = lua.globals()
@@ -62,22 +66,33 @@ class DomesticOwnerLoader(unittest.TestCase):
             g.PROCS.fl26_swiss_domestic_owners = None
         if not guard_abi:
             g.PROCS.fl26_join_domestic_guard = None
+        if not cups:
+            g.PROCS.fl26_swiss_domestic_cups = None
         module = lua.execute(LOADER.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="domestic-owner-") as root:
             modules = Path(root) / "modules"
             modules.mkdir()
-            W.write_world(modules / "fl26world.txt", "Fixture", [], groups=lines, domestic_owners=owners)
+            domestic_cups = []
+            if cups:
+                for reg, owner in sorted((owners or {}).items()):
+                    cid = owner["cid"]
+                    domestic_cups.append("domestic_cup data=" + ",".join(map(str, [
+                        1, cid, reg, 29, 67, 1, 1, 1, 67, 4, 1,
+                        95, 0, 80, 25, 1, cid, reg, 2026, 4,
+                        11, 12, 13, 14, 2, 1, 4, 2, 3, 1, 5, 6,
+                    ])))
+            W.write_world(modules / "fl26world.txt", "Fixture", [], groups=lines, domestic_owners=owners,
+                          domestic_cups=domestic_cups)
             call = lua.eval("function(init, root) local ok, e = pcall(init, {sider_dir=root}); return ok, e end")
             for _ in range(repeat):
                 ok, error = call(module.init, root)
         return ok, error, [g.CALLS[i] for i in range(1, len(g.CALLS) + 1)], [
             g.PAYLOAD[i] for i in range(1, len(g.PAYLOAD) + 1)]
 
-    def test_serialized_world_declares_before_install_and_cannot_activate(self):
+    def test_serialized_world_declares_cups_and_arms_only_stock_replacement(self):
         ok, error, calls, words = self.init_world(owners=CLAIMS, lines=["uefa 68 0 3 67"])
-        self.assertFalse(ok)
-        self.assertIn("replacement execution is unavailable", error)
-        self.assertEqual(calls, ["load", "declare", "probe"])
+        self.assertTrue(ok, error)
+        self.assertEqual(calls, ["load", "declare", "cup", "cup", "probe", "arm", "install"])
         self.assertEqual(words, [1, 2, 56, 68, 1, 301, 510, 0])
 
     def test_legacy_does_not_require_new_export(self):
@@ -95,12 +110,11 @@ class DomesticOwnerLoader(unittest.TestCase):
                 self.assertIn(expected, error)
                 self.assertNotIn("install", calls)
 
-    def test_join_probe_and_repeated_initialization_never_arm_stock_suppression(self):
+    def test_missing_contract_and_join_requirements_fail_before_install(self):
         for settings, expected, calls in (
-            ({"join": False}, "matching stock door handoff ABI", ["load", "declare"]),
-            ({"guard_abi": False}, "matching stock door handoff ABI", ["load", "declare"]),
-            ({"door": False}, "stock fixture door is unavailable", ["load", "declare", "probe"]),
-            ({"repeat": 2}, "replacement execution is unavailable", ["load", "declare", "probe"] * 2),
+            ({"cups": False}, "matching execution ABI", ["load", "declare"]),
+            ({"join": False}, "matching stock fixture door", ["load", "declare", "cup", "cup", "probe"]),
+            ({"guard_abi": False}, "matching stock fixture door", ["load", "declare", "cup", "cup", "probe"]),
         ):
             with self.subTest(settings=settings):
                 ok, error, seen, _ = self.init_world(owners=CLAIMS, **settings)
@@ -108,9 +122,8 @@ class DomesticOwnerLoader(unittest.TestCase):
                 self.assertIn(expected, error)
                 self.assertEqual(seen, calls)
         ok, error, seen, _ = self.init_world(owners={510: CLAIMS[510]}, join=False, accepted=1)
-        self.assertFalse(ok)
-        self.assertIn("replacement execution is unavailable", error)
-        self.assertEqual(seen, ["load", "declare"])
+        self.assertTrue(ok, error)
+        self.assertEqual(seen, ["load", "declare", "cup", "install"])
 
     def test_invalid_duplicate_or_conflicting_ownership_fails_before_load(self):
         malformed = (

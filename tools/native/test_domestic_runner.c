@@ -134,7 +134,8 @@ static unsigned char* fake_findround(const uint16_t* reg, const uint32_t* kind)
 static char fake_make(void* ctx, void* raw, uint64_t reg, uint64_t kind, uint64_t leg, uint64_t tie)
 {
   const u32vec* teams = raw;
-  assert(!ctx && reg == 68 && kind == OPENING && leg == 2 && tie < 2 && teams->e - teams->b == 4);
+  assert(!ctx && reg == 68 && kind == OPENING && (leg == 0 || leg == 1 || leg == 2)
+         && tie < 2 && teams->e - teams->b == 4);
   uint32_t id = (width == 4 ? 65536 : 0) + native_created++;
   unsigned char* match = fake_match(fake_block, id);
   assert(match && kc_mid(match) == 0xffff);
@@ -143,8 +144,9 @@ static char fake_make(void* ctx, void* raw, uint64_t reg, uint64_t kind, uint64_
   *(uint16_t*)(match + 4) = (uint16_t)reg;
   match[6] = (unsigned char)kind;
   uint32_t* slot = ko_slot(fake_round, (int)tie);
-  assert(*(uint16_t*)(slot + 2) == 0xffff);
-  *(uint16_t*)(slot + 2) = (uint16_t)id;
+  uint16_t* ids = (uint16_t*)(slot + 2);
+  assert(ids[leg == 1] == 0xffff);
+  ids[leg == 1] = (uint16_t)id;
   slot[3] = (uint32_t)tie << 22;
   round_exists = 1;
   return 1;
@@ -152,11 +154,11 @@ static char fake_make(void* ctx, void* raw, uint64_t reg, uint64_t kind, uint64_
 
 static char fake_schedule(void* ctx, uint64_t day, uint64_t id)
 {
-  assert(ctx && day == 95);
+  assert(ctx && (day == 95 || day == 102));
   unsigned char* match = fake_match(fake_block, id);
   assert(match && *(uint32_t*)(match + 0x14) && *(uint32_t*)(match + 0x18));
   *(uint16_t*)(match + 8) = EDITION;
-  match[10] = 4; match[11] = 6;
+  match[10] = 4; match[11] = day == 95 ? 6 : 13;
   unsigned char* date = fake_block + FAKE_CAL + day * lay_day_size();
   uint16_t* count = (uint16_t*)(date + lay_day_count());
   assert(*count < 4);
@@ -187,8 +189,11 @@ static void test_native_adapter(unsigned test_width)
   *(uint16_t*)(fake_block + TODAY_OFF) = 80;
   *(uint16_t*)(fake_block + TODAY_OFF + 8) = EDITION;
   for (unsigned d = 0; d < 365; d++)
+  {
+    *(uint16_t*)(fake_block + FAKE_CAL + d * lay_day_size() + lay_day_count()) = 0;
     for (int k = 0; k < lay_day_ids(); k++)
       lay_day_set(fake_block + FAKE_CAL + d * lay_day_size(), k, 0xffff);
+  }
   for (unsigned i = 0; i < 4; i++) *(uint32_t*)(fake_block + i * MATCH_STRIDE) = 0xffff;
   *(uint16_t*)fake_master = 68;
   *(uint16_t*)(fake_master + 0x76) = 0xffff;
@@ -230,6 +235,50 @@ static void test_native_adapter(unsigned test_width)
   *(uint16_t*)(fake_block + TODAY_OFF) = 95;
   assert(dk_recover(&run, &DOMESTIC_NATIVE_IO) == DK_WAIT && run.completed == 1);
   assert(run.cup.winners[0] == 11 && run.cup.winners[1] == 12);
+
+  /* Two legs use both slot IDs, reverse home advantage and retain both native matches. */
+  memset(fake_round, 0xff, sizeof fake_round);
+  *(uint16_t*)fake_round = 68;
+  *(uint32_t*)(fake_round + 0x204) = (OPENING << 26) | 2;
+  for (unsigned i = 0; i < 4; i++) *(uint32_t*)(fake_block + i * MATCH_STRIDE) = 0xffff;
+  for (unsigned d = 0; d < 365; d++)
+  {
+    *(uint16_t*)(fake_block + FAKE_CAL + d * lay_day_size() + lay_day_count()) = 0;
+    for (int k = 0; k < lay_day_ids(); k++)
+      lay_day_set(fake_block + FAKE_CAL + d * lay_day_size(), k, 0xffff);
+  }
+  round_exists = 0;
+  native_created = 0;
+  *(uint16_t*)(fake_block + TODAY_OFF) = 80;
+  const uint32_t two_words[] = {1, 56, 68, EDITION, 4, 11, 12, 13, 14, 2, 1, 4, 2, 3, 1, 5, 6};
+  dk_round_plan two_dates[] = {
+    {.day = EDITION * 365 + 95, .kind = OPENING,
+     .second_day = EDITION * 365 + 102,
+     .rules = DK_RULE_EXPLICIT | DK_RULE_EXTRA_TIME | DK_RULE_PENALTIES},
+    {.day = EDITION * 365 + 110, .kind = FINAL_KIND,
+     .rules = DK_RULE_EXPLICIT | DK_RULE_EXTRA_TIME | DK_RULE_PENALTIES}
+  };
+  domestic_knockout two_graph = {0};
+  dk_runner two_run = {0};
+  assert(domestic_knockout_init(&two_graph, two_words, sizeof two_words / sizeof *two_words));
+  assert(dk_runner_init(&two_run, &two_graph, two_dates, 2));
+  int two_status = DK_CHANGED;
+  for (unsigned attempt = 0; attempt < 6 && two_status == DK_CHANGED; attempt++)
+    two_status = dk_step(&two_run, &DOMESTIC_NATIVE_IO, 1);
+  assert(two_status == DK_WAIT && native_created == 4 && two_run.completed == 0);
+  for (unsigned t = 0; t < 2; t++) {
+    uint32_t* slot = ko_slot(fake_round, (int)t);
+    unsigned char* first_leg = ko_match(((uint16_t*)(slot + 2))[0], 68);
+    unsigned char* second_leg = ko_match(((uint16_t*)(slot + 2))[1], 68);
+    assert(first_leg && second_leg && first_leg != second_leg);
+    first_leg[7] |= 0x40; first_leg[0x1c] = 1;
+    second_leg[7] |= 0x40;
+  }
+  *(uint16_t*)(fake_block + TODAY_OFF) = 102;
+  int two_recover = dk_recover(&two_run, &DOMESTIC_NATIVE_IO);
+  assert(two_recover == DK_WAIT && two_run.completed == 1);
+  assert(two_run.cup.winners[0] == 11 && two_run.cup.winners[1] == 12);
+  assert(native_created == 4);
 
   const uint32_t words[] = {1, 56, 68, EDITION, 370, 1, 2, 1, 2, 11, 14, 1, 1, 2};
   const uint32_t day_number = EDITION * 365 + 95;

@@ -855,7 +855,7 @@ def build_gate():
                 try:
                     B.B.build(advanced, None, fake)
                 except B.B.BuildError as exc:
-                    ok("edition-aware Build gate", ("planning only" if fl27 else "FL27 only") in str(exc))
+                    ok("edition-aware Build gate", ("requires the knockout format" if fl27 else "FL27 only") in str(exc))
                 else:
                     raise AssertionError("advanced Build escaped its gate")
 
