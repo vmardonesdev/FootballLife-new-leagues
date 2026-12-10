@@ -1,5 +1,9 @@
 {
  "text": {
+  "Domestic": "Domaća",
+  "Flexible Knockout": "Fleksibilno ispadanje",
+  "Staggered Knockout": "Postupno uključivanje",
+  "Groups + Knockout": "Skupine + ispadanje",
   "Checked configuration: effective / standard places": "Provjerena konfiguracija: efektivna / standardna mjesta",
   "Last Build: effective / standard places. Current configuration has not been checked.": "Zadnji Build: efektivna / standardna mjesta. Trenutačna konfiguracija nije provjerena.",
   "Standard quotas. Current competition availability has not been checked.": "Standardne kvote. Trenutačna dostupnost natjecanja nije provjerena.",
@@ -3404,7 +3408,19 @@
   "This is the world in the game now. Take it out and the game starts with its own leagues: the world and Mod Studio's modules are switched off, nothing is deleted, and Put in the game brings it back as it was.": "Ovo je svijet koji je sada u igri. Izvadi ga i igra se pokreće sa svojim ligama: svijet i moduli Mod Studija se isključuju, ništa se ne briše, a Stavi u igru vraća ga kakav je bio.",
   "Your mods go back on as they were before %s.": "Tvoji modovi se opet uključuju kakvi su bili prije: %s.",
   "A profile remembers which content folders and modules are switched on, and in what order. Save one for each way you play (a full patch, a league test, no extras) and switch in one click. \"As found\" is the setup the program found the first time. GAME > Play the original game switches every mod off, and GAME > Back to my mods puts them back.": "Profil pamti koje su mape sadržaja i moduli uključeni, i kojim redom. Spremi jedan za svaki način igranja (cijeli patch, test lige, bez dodataka) i prebaci se jednim klikom. \"Zatečeno\" je postava koju je program našao prvi put. IGRA > Igraj originalnu igru isključuje sve modove, a IGRA > Natrag na moje modove ih vraća.",
-  "Take out": "Izvadi"
+  "Take out": "Izvadi",
+  "Fixed Bracket": "Fiksni raspored",
+  "Division Balanced": "Uravnotežene divizije",
+  "%d groups of four will be derived automatically.": "%d skupina po četiri kluba izračunat će se automatski.",
+  "Each selected division participates in full. Individual club selection, exclusions and Top N limits are not part of V1.": "Svaka odabrana divizija sudjeluje u cijelosti. Pojedinačan odabir klubova, izuzeci i ograničenje Top N nisu dio V1.",
+  "V1 assigns dates automatically around league, continental and domestic commitments. It preserves the season calendar and three-day rest checks.": "V1 automatski dodjeljuje datume oko ligaških, kontinentalnih i domaćih obveza. Čuva kalendar sezone i provjere tri dana odmora.",
+  "V1 uses exactly four clubs per group and derives the number of groups from the participating divisions. Limit: %d clubs.": "V1 koristi točno četiri kluba po skupini i izvodi broj skupina iz divizija sudionica. Ograničenje: %d klubova.",
+  "The V1 group stage supports up to %d clubs.": "Grupna faza V1 podržava do %d klubova.",
+  "The group-stage field must be divisible by four; it currently has %d club(s) outside complete groups.": "Polje grupne faze mora biti djeljivo s četiri; trenutačno ima %d klub(ova) izvan cijelih skupina.",
+  "The same draw can be reconstructed from the seed, edition and current clubs.": "Isti ždrijeb može se rekonstruirati iz sjemena, izdanja i trenutačnih klubova.",
+  "This saved draw uses a removed method. Choose Fixed Bracket or Random.": "Ovaj spremljeni ždrijeb koristi uklonjenu metodu. Odaberi Fiksni raspored ili Nasumično.",
+  "This saved draw uses a removed method. Choose Random, Seeded or Division Balanced.": "Ovaj spremljeni ždrijeb koristi uklonjenu metodu. Odaberi Nasumično, Nositelje ili Uravnotežene divizije.",
+  "This saved experimental group configuration uses removed manual group or size options. Reconfigure the group stage to the V1 contract.": "Ova spremljena eksperimentalna konfiguracija koristi uklonjene ručne opcije skupina ili veličine. Ponovno postavi grupnu fazu prema V1 ugovoru."
  },
  "log": [
   [

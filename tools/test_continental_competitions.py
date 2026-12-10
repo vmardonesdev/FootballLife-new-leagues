@@ -52,7 +52,7 @@ def make_page(data=None):
     page.resize(1100, 780)
     page.show()
     page.shown()
-    page.tabs.setCurrentIndex(2)
+    page.tabs.setCurrentWidget(page.continental_section["body"])
     for _ in range(3):
         qa.processEvents()
     return app, page
@@ -147,7 +147,7 @@ def run():
     e.tabs.setCurrentIndex(1)
     page.tabs.setCurrentIndex(0)
     page.shown()
-    page.tabs.setCurrentIndex(2)
+    page.tabs.setCurrentWidget(page.continental_section["body"])
     e = select(page, "game:ucl")
     ok("selection and page navigation preserve pending name/logo", e.name.text() == "New Champions"
        and e.logo.path == "ucl-custom.png" and p.recipe == initial)

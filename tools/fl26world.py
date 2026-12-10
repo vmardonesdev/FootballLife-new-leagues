@@ -812,7 +812,24 @@ def read_uefa(path):
 ALIASES = {"SOUTH KOREA": "Republic of Korea", "KOREA REPUBLIC": "Republic of Korea"}
 
 
-def write_world(path, name, leagues, splits=(), uefa=(), uecl=(), ccups=(), qrounds=(), groups=()):
+def domestic_owner_line(owners):
+    """The staged runtime claims, ordered by master regulation."""
+    cids, rows = set(), []
+    for reg, owner in owners.items():
+        cid, suppress = owner.get("cid"), owner.get("suppress_stock")
+        if (type(cid) is not int or type(reg) is not int or not 1 <= cid <= 1023
+                or not 1 <= reg <= 1023 or type(suppress) is not bool or cid in cids):
+            raise ValueError("Invalid domestic cup ownership claim")
+        rows.append((reg, cid, suppress))
+        cids.add(cid)
+    if not rows:
+        raise ValueError("Domestic cup ownership requires at least one claim")
+    return "domestic_owner 1 %d %s" % (len(rows), ",".join("%d:%d:%d" % (cid, reg, suppress)
+                                                          for reg, cid, suppress in sorted(rows)))
+
+
+def write_world(path, name, leagues, splits=(), uefa=(), uecl=(), ccups=(), qrounds=(), groups=(),
+                *, domestic_owners=None, domestic_cups=()):
     """leagues: list of dicts with 'id', any of KEYS, and 'name'; splits: (total, regular,
     [groups]) for the split seasons among them; uefa: (regulation, position, competition, alt)
     places; uecl: the Conference League's first-season team ids; ccups: the ccup lines as
@@ -820,6 +837,9 @@ def write_world(path, name, leagues, splits=(), uefa=(), uecl=(), ccups=(), qrou
     qualifying rounds in front of the play-offs; groups: the gset, ghome and poff lines
     (group_lines)"""
     lines = [FORMAT, "world %s" % name]
+    if domestic_owners:
+        lines.append(domestic_owner_line(domestic_owners))
+    lines += list(domestic_cups)
     for L in leagues:
         parts = ["league %d" % L["id"]]
         parts += ["%s=%d" % (k, L[k]) for k in KEYS if L.get(k) is not None]

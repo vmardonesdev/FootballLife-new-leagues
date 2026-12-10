@@ -1,5 +1,9 @@
 {
  "text": {
+  "Domestic": "National",
+  "Flexible Knockout": "Élimination flexible",
+  "Staggered Knockout": "Élimination échelonnée",
+  "Groups + Knockout": "Groupes + élimination",
   "Checked configuration: effective / standard places": "Configuration vérifiée : places effectives / standard",
   "Last Build: effective / standard places. Current configuration has not been checked.": "Dernier Build : places effectives / standard. La configuration actuelle reste à vérifier.",
   "Standard quotas. Current competition availability has not been checked.": "Quotas standard. La disponibilité actuelle des compétitions reste à vérifier.",
@@ -3404,7 +3408,19 @@
   "This is the world in the game now. Take it out and the game starts with its own leagues: the world and Mod Studio's modules are switched off, nothing is deleted, and Put in the game brings it back as it was.": "C'est le monde qui est dans le jeu maintenant. Retirez-le et le jeu démarre avec ses propres ligues : le monde et les modules de Mod Studio sont désactivés, rien n'est supprimé, et Mettre dans le jeu le remet tel qu'il était.",
   "Your mods go back on as they were before %s.": "Vos mods sont réactivés comme ils étaient avant : %s.",
   "A profile remembers which content folders and modules are switched on, and in what order. Save one for each way you play (a full patch, a league test, no extras) and switch in one click. \"As found\" is the setup the program found the first time. GAME > Play the original game switches every mod off, and GAME > Back to my mods puts them back.": "Un profil retient quels dossiers de contenu et modules sont activés, et dans quel ordre. Enregistrez-en un pour chaque façon de jouer (patch complet, test de ligue, sans extras) et changez en un clic. « D'origine » est la configuration que le programme a trouvée la première fois. JEU > Jouer au jeu original désactive tous les mods, et JEU > Revenir à mes mods les remet.",
-  "Take out": "Retirer"
+  "Take out": "Retirer",
+  "Fixed Bracket": "Tableau fixe",
+  "Division Balanced": "Divisions équilibrées",
+  "%d groups of four will be derived automatically.": "%d groupes de quatre seront dérivés automatiquement.",
+  "Each selected division participates in full. Individual club selection, exclusions and Top N limits are not part of V1.": "Chaque division sélectionnée participe entièrement. La sélection individuelle des clubs, les exclusions et la limite Top N ne font pas partie de la V1.",
+  "V1 assigns dates automatically around league, continental and domestic commitments. It preserves the season calendar and three-day rest checks.": "La V1 attribue automatiquement les dates selon les engagements de championnat, continentaux et nationaux. Elle conserve le calendrier de la saison et les contrôles de trois jours de repos.",
+  "V1 uses exactly four clubs per group and derives the number of groups from the participating divisions. Limit: %d clubs.": "La V1 utilise exactement quatre clubs par groupe et déduit le nombre de groupes des divisions participantes. Limite : %d clubs.",
+  "The V1 group stage supports up to %d clubs.": "La phase de groupes de la V1 prend en charge jusqu'à %d clubs.",
+  "The group-stage field must be divisible by four; it currently has %d club(s) outside complete groups.": "Le plateau de la phase de groupes doit être divisible par quatre ; il compte actuellement %d club(s) hors groupes complets.",
+  "The same draw can be reconstructed from the seed, edition and current clubs.": "Le même tirage peut être reconstruit à partir de la graine, de l'édition et des clubs actuels.",
+  "This saved draw uses a removed method. Choose Fixed Bracket or Random.": "Ce tirage enregistré utilise une méthode supprimée. Choisissez Tableau fixe ou Aléatoire.",
+  "This saved draw uses a removed method. Choose Random, Seeded or Division Balanced.": "Ce tirage enregistré utilise une méthode supprimée. Choisissez Aléatoire, Têtes de série ou Divisions équilibrées.",
+  "This saved experimental group configuration uses removed manual group or size options. Reconfigure the group stage to the V1 contract.": "Cette configuration expérimentale de groupes utilise des options manuelles supprimées. Reconfigurez la phase de groupes selon le contrat V1."
  },
  "log": [
   [

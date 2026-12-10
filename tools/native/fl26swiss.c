@@ -145,6 +145,7 @@ typedef char (*group_fn)(void* ctx);
 typedef uint64_t (*date_fn)(uint64_t reg, void* vec);
 
 static uint64_t       g_base = 0;
+static int            g_domestic_declared;
 #include "fl26layout.h"   /* block offsets read from the code fl26caps patched */
 unsigned char*        g_tramp_gen = 0;
 unsigned char*        g_tramp_date = 0;
@@ -10480,6 +10481,7 @@ static kcup_t g_kc;
 
 __declspec(dllexport) int fl26_swiss_kcup(const uint16_t* v, int n)
 {
+  if (g_domestic_declared) return 0;
   /* reg, top, size, sf2, nlow, low..., fill x8, day x8 */
   memset(&g_kc, 0, sizeof g_kc);
   if (!v || n < 5) return 0;
@@ -13517,16 +13519,27 @@ static uint32_t ci_live_comp(uint16_t reg)
   return r ? *(uint32_t*)(r + 0x80) : CI_NO_COMP;
 }
 
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT) && defined(DOMESTIC_POC_CI)
+static void poc_ci_phase(uint16_t reg, const unsigned char* row, uintptr_t ra, int hidden);
+static int poc_ci_hits(uint16_t** vec);
+static void poc_ci_category(void* cat, uint16_t** vec, int before, uintptr_t ra);
+#endif
+static void domestic_runtime_category(void* cat, uint16_t** vec, int before, uintptr_t ra);
+
 static uint64_t libq_skipph_handler(uint64_t reg)
 {
   unsigned char* r = find_rec((uint16_t)reg);
   if (!r) return 0;
 
-  if ((*(uint32_t*)(r + 0x308) & 0x1f800000u) ==
-      0x11000000u)
-    return 1;
-
   uintptr_t ra = (uintptr_t)__builtin_return_address(0);
+  if ((*(uint32_t*)(r + 0x308) & 0x1f800000u) ==
+      0x11000000u) {
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT) && defined(DOMESTIC_POC_CI)
+    poc_ci_phase((uint16_t)reg, r, ra, 1);
+#endif
+    return 1;
+  }
+
   if (ra != g_base + LIBQ_LIST_RA1 &&
       ra != g_base + LIBQ_LIST_RA2 &&
       ra != g_base + LIBQ_LIST_RA3)
@@ -13534,6 +13547,9 @@ static uint64_t libq_skipph_handler(uint64_t reg)
 
   uint32_t comp = *(uint32_t*)(r + 0x80);
   int i = ci_helper_lpre(comp, ci_live_comp);
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT) && defined(DOMESTIC_POC_CI)
+  poc_ci_phase((uint16_t)reg, r, ra, i >= 0);
+#endif
   if (i < 0) return 0;
 
   static uint32_t said[8]; static int nsaid = 0;
@@ -13650,21 +13666,29 @@ static uint32_t g_catregs_n = 0;
 uint64_t catregs_handler(void* cat, uint16_t** vec)
 {
   uint64_t r = ((catregs_fn)(uintptr_t)g_tramp_catregs)(cat, vec);
-  if (!vec || !vec[0] || (!g_nlpre && !g_lc_enabled)) return r;
-  uint16_t *in = vec[0], *out = vec[0], *end = vec[1];
-  int tie, cut = 0;
-  for (; in < end; in++) {
-    int li = lpre_of(*in, &tie);
-    if ((li >= 0 && tie >= 0) ||
-        (g_lc_enabled && lc_hide_category_reg(&g_lc,*in))) {
-      cut++; continue;
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT) && defined(DOMESTIC_POC_CI)
+  int before = cat && (*(uint32_t*)cat == 26 || *(uint32_t*)cat == 29) ? poc_ci_hits(vec) : -1;
+#endif
+  if (vec && vec[0] && (g_nlpre || g_lc_enabled)) {
+    uint16_t *in = vec[0], *out = vec[0], *end = vec[1];
+    int tie, cut = 0;
+    for (; in < end; in++) {
+      int li = lpre_of(*in, &tie);
+      if ((li >= 0 && tie >= 0) ||
+          (g_lc_enabled && lc_hide_category_reg(&g_lc,*in))) {
+        cut++; continue;
+      }
+      *out++ = *in;
     }
-    *out++ = *in;
+    if (cut) {
+      vec[1] = out;                  /* shorter only: the vector keeps its memory */
+      if (g_catregs_n++ < 4) logf("fl26swiss: Competition Info -- %d pre-round tie(s) left out of a category", cut);
+    }
   }
-  if (cut) {
-    vec[1] = out;                    /* shorter only: the vector keeps its memory */
-    if (g_catregs_n++ < 4) logf("fl26swiss: Competition Info -- %d pre-round tie(s) left out of a category", cut);
-  }
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT) && defined(DOMESTIC_POC_CI)
+  if (before >= 0) poc_ci_category(cat, vec, before, (uintptr_t)__builtin_return_address(0));
+#endif
+  domestic_runtime_category(cat, vec, 0, (uintptr_t)__builtin_return_address(0));
   return r;
 }
 
@@ -17355,6 +17379,11 @@ static void career_mark(const char* where)
     logf("fl26swiss: a new career, built on day %d (%s)", t, where);
   }
 }
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT)
+static int poc_knockout_dates(uint64_t reg, vec_t* vec, uint64_t* result);
+#endif
+static int domestic_runtime_dates(uint64_t reg, void* vec, uint64_t* result);
+
 uint64_t date_handler(uint64_t reg, void* vec)
 {
   uint16_t id = (uint16_t)reg;
@@ -17374,6 +17403,10 @@ uint64_t date_handler(uint64_t reg, void* vec)
     if (k >= 0 && ccup_world(&g_ccup[k])) return ccup_dates(k, ko, id, reg, vec);
   }
   if (vec) {
+#if defined(DOMESTIC_POC_REGISTER) && defined(DOMESTIC_POC_KNOCKOUT)
+    { uint64_t rv; if (poc_knockout_dates(reg, vec, &rv)) return rv; }
+#endif
+    { uint64_t drv; if (domestic_runtime_dates(reg, vec, &drv)) return drv; }
     { uint64_t krv; if (kc_dates(reg, vec, &krv)) return krv; }   /* kcup: one regulation, its kinds dated */
     /* a league cup's pre-round: reg 2's records (the same tie of it), on the pre-round's days */
     int tk, li = lpre_of(id, &tk);
@@ -20203,6 +20236,11 @@ static void honours_fix(void)
 }
 
 
+#ifdef DOMESTIC_POC_REGISTER
+static void domestic_poc_register(void);
+#endif
+static void domestic_runtime_tick(void);
+
 char daychk_handler(void* ctx)
 {
   table_pool_old_slots("day");        /* B211: before the game's day, which may draw a cup's groups */
@@ -20251,6 +20289,10 @@ char daychk_handler(void* ctx)
   ca_capture_domestic(0);
   cq_keep_champion();
   lpre_fill_days("day hook",ctx);
+#ifdef DOMESTIC_POC_REGISTER
+  domestic_poc_register();
+#endif
+  domestic_runtime_tick();
   ccup_fill_days();
   ic_keep();                                       /* the Intercontinental of a save without its matches */
   if (jfrom >= 0) ccup_jump_check(jfrom, jto);     /* after today's fills: a fill day caught today is no loss */
@@ -21920,8 +21962,356 @@ static void sider_site_scan(uint64_t exe_base)
   logf("fl26swiss: sider sites -- %d found", hits);
 }
 
+/* A process-bound declaration, never an execution switch. Keep it outside career and
+   season state. A fresh process is required to switch worlds after a declaration. */
+#define DOMESTIC_ID_LIMIT 1024
+#define DOMESTIC_STAGED_ONLY 93
+#include "fl26domestic.h"
+#include "fl26domestic_runner.h"
+#include "fl26domestic_groups.h"
+static uint16_t g_domestic_owners[DOMESTIC_ID_LIMIT][2];   /* by regulation: cid, suppress stock */
+static int g_domestic_count;
+static uint16_t g_domestic_door_reg;
+static const unsigned char* g_domestic_door_record;
+
+/* Allocate no engine records. A future runner must separately enforce the
+   fixture-door handoff, load the edition and journal results before starting. */
+static inline int domestic_knockout_init(domestic_knockout* state, const uint32_t* words, unsigned len)
+{
+  if (!words || len < 5 || words[2] >= DOMESTIC_ID_LIMIT
+      || !words[1] || g_domestic_owners[words[2]][0] != words[1]) return 0;
+  return dk_init(state, words, len);
+}
+
+static inline int domestic_group_init(dg_stage* stage, const uint32_t* words, unsigned len,
+                                      const uint32_t* days, unsigned days_count)
+{
+  if (!words || len < 9 || words[2] >= DOMESTIC_ID_LIMIT || words[4] >= DOMESTIC_ID_LIMIT
+      || !words[1] || g_domestic_owners[words[2]][0] != words[1] || g_domestic_owners[words[4]][0]) return 0;
+  return dg_init(stage, words, len, days, days_count);
+}
+
+static uint64_t domestic_native_kinds(void)
+{
+  uint64_t kinds = 0;
+  for (unsigned r = 0; r < KC_ROUNDS; r++)
+    for (unsigned c = 0; c < KC_CHUNKS; c++)
+      if (KC_KIND[r][c]) kinds |= UINT64_C(1) << KC_KIND[r][c];
+  return kinds;
+}
+
+static const unsigned char* domestic_native_record(dk_round_key key)
+{
+  if (!g_base || key.reg >= DOMESTIC_ID_LIMIT || !key.cid || key.round.kind >= 64
+      || g_domestic_owners[key.reg][0] != key.cid
+      || !(domestic_native_kinds() & (UINT64_C(1) << key.round.kind))) return 0;
+  const unsigned char* rec = get_rec(key.reg);
+  return rec && *(const uint32_t*)(rec + 0x80) == key.cid
+      && *(const uint16_t*)(rec + 0x76) == 0xffff && *(const uint32_t*)(rec + 0x84) == 3 ? rec : 0;
+}
+
+static const unsigned char* domestic_calendar_day(uint32_t day)
+{
+  unsigned char* own = (unsigned char*)((owner_fn)(uintptr_t)(g_base + OWNER_RVA))();
+  const unsigned char* blk = own ? *(const unsigned char**)(own + 0x48) : 0;
+  if (!blk || lay_today() <= lay_calendar() || lay_day_ids() <= 0) return 0;
+  return blk + lay_calendar() + (size_t)(day % 365) * lay_day_size();
+}
+
+static const uint32_t* domestic_native_slot(unsigned char* round, uint16_t reg, unsigned kind,
+                                            unsigned index, unsigned n)
+{
+  if (!round || *(const uint16_t*)round != reg || (*(const uint32_t*)(round + 0x204) >> 26) != kind) return 0;
+  int slots = ko_slots(round);
+  if (slots > (int)n) return 0;
+  const uint32_t* found = 0;
+  for (int i = 0; i < slots; i++) {
+    const uint32_t* slot = ko_slot(round, i);
+    const uint16_t* ids = (const uint16_t*)(slot + 2);
+    if (((slot[3] >> 22) & 0x1f) != index || ids[0] == 0xffff) continue;
+    if (found) return 0;
+    found = slot;
+  }
+  return found;
+}
+
+static void domestic_native_score(const unsigned char* match, dk_score* score, int neutral)
+{
+  memset(score, 0, sizeof *score);
+  if (!match) return;
+  score->home = match[0x1c];
+  score->away = match[0x1f];
+  score->home_extra = match[0x1d];
+  score->away_extra = match[0x20];
+  score->home_pen = match[0x1e];
+  score->away_pen = match[0x21];
+  score->extra_played = score->home_extra || score->away_extra ||
+                        score->home_pen || score->away_pen;
+  score->neutral = (uint8_t)neutral;
+}
+
+static int domestic_native_read_bound(dk_round_key key, unsigned n, dk_fixture* out, int historical_year)
+{
+  if (!n || n > DK_MAX_ROUND_TIES) return 0;
+  uint32_t cap;
+  const unsigned char* table = car_matches(&cap); /* shared match-table layout */
+  const unsigned char* day = domestic_calendar_day(key.round.day);
+  int now = game_date();
+  if (!table || !day || now < 0) return 0;
+  unsigned char* round = ko_round(key.reg, key.round.kind);
+  if (round) {
+    if (*(const uint16_t*)round != key.reg || (*(const uint32_t*)(round + 0x204) >> 26) != key.round.kind
+        || ko_slots(round) > (int)n) return 0;
+    unsigned indexes = 0;
+    for (int i = 0; i < ko_slots(round); i++) {
+      const uint32_t* slot = ko_slot(round, i);
+      const uint16_t* ids = (const uint16_t*)(slot + 2);
+      unsigned index = (slot[3] >> 22) & 0x1f;
+      if (ids[0] == 0xffff) continue;
+      if (index >= n || (indexes & (1u << index))) return 0;
+      indexes |= 1u << index;
+    }
+  }
+  const unsigned char* linked[DK_MAX_ROUND_TIES] = {0};
+  const unsigned char* linked_second[DK_MAX_ROUND_TIES] = {0};
+  unsigned known = 0, seen = 0;
+  for (unsigned i = 0; i < n; i++) {
+    out[i] = (dk_fixture){0};
+    const uint32_t* slot = domestic_native_slot(round, key.reg, key.round.kind, i, n);
+    if (!slot) continue;
+    const uint16_t* ids = (const uint16_t*)(slot + 2);
+    const unsigned char* match = ko_match(ids[0], key.reg);
+    const unsigned char* second = key.round.second_day && ids[1] != 0xffff
+                                  ? ko_match(ids[1], key.reg) : 0;
+    if (!match || match[6] != key.round.kind || ko_mdate(match) != (int)key.round.day
+        || !same_club(slot[0], *(const uint32_t*)(match + 0x14))
+        || !same_club(slot[1], *(const uint32_t*)(match + 0x18))) return 0;
+    if (second && (second[6] != key.round.kind || ko_mdate(second) != (int)key.round.second_day
+                   || !same_club(slot[0], *(const uint32_t*)(second + 0x18))
+                   || !same_club(slot[1], *(const uint32_t*)(second + 0x14)))) return 0;
+    uint32_t mid = kc_mid(match), winner = 0;
+    int listed = 0;
+    for (int d = 0; d < lay_day_ids(); d++) listed += lay_day_id(day, d) == mid;
+    if (listed != 1) return 0;
+    if (second) {
+      const unsigned char* second_day = domestic_calendar_day(key.round.second_day);
+      int second_listed = 0;
+      for (int d = 0; second_day && d < lay_day_ids(); d++)
+        second_listed += lay_day_id(second_day, d) == kc_mid(second);
+      if (!second_day || second_listed != 1) return 0;
+    }
+    int played = (match[7] & 0x40) != 0;
+    if (played && (unsigned)now < key.round.day) return 0;
+    if (second) {
+      int second_played = (second[7] & 0x40) != 0;
+      if (second_played && (unsigned)now < key.round.second_day) return 0;
+      if (second_played && !played) return 0;
+      if (played && !(key.round.rules & DK_RULE_EXPLICIT) && !ko_winner(slot, &winner, key.reg)) return 0;
+    } else if (key.round.second_day || played) {
+      if (played && !(key.round.rules & DK_RULE_EXPLICIT) && !ko_winner(slot, &winner, key.reg)) return 0;
+    }
+    out[i].match = mid;
+    out[i].day = key.round.day;
+    out[i].home = slot[0] >> 14;
+    out[i].away = slot[1] >> 14;
+    out[i].winner = winner >> 14;
+    out[i].status = played ? DK_PLAYED : DK_PENDING;
+    domestic_native_score(match, &out[i].score, (key.round.rules & DK_RULE_NEUTRAL) != 0);
+    if (second) {
+      out[i].second.match = kc_mid(second);
+      out[i].second.day = key.round.second_day;
+      out[i].second.home = slot[1] >> 14;
+      out[i].second.away = slot[0] >> 14;
+      out[i].second.status = played ? DK_PLAYED : DK_PENDING;
+    }
+    if (second) domestic_native_score(second, &out[i].second.score,
+                                      (key.round.rules & DK_RULE_NEUTRAL) != 0);
+    linked[i] = match;
+    linked_second[i] = second;
+    known += second ? 2 : 1;
+  }
+  for (uint32_t i = 0; i < cap; i++) {
+    const unsigned char* match = table + (size_t)i * MATCH_STRIDE;
+    if (kc_mid(match) == 0xffff || *(const uint16_t*)(match + 4) != key.reg || match[6] != key.round.kind)
+      continue;
+    if (historical_year && (match[7] & 0x40) && ko_mdate(match) / 365 == historical_year)
+      continue;
+    unsigned j = 0;
+    while (j < n && linked[j] != match && linked_second[j] != match) j++;
+    if (j == n) return 0;         /* an orphan or an extra fixture is not an absent tie */
+    seen++;
+  }
+  return seen == known;
+}
+
+static int domestic_native_read(void* ctx, dk_round_key key, unsigned n, dk_fixture* out)
+{
+  (void)ctx;
+  return domestic_native_record(key) && domestic_native_read_bound(key, n, out, 0);
+}
+
+static void domestic_native_create(void* ctx, dk_round_key key, unsigned n, unsigned index,
+                                   uint32_t (*pairs)[2])
+{
+  (void)ctx;
+  const unsigned char* rec = domestic_native_record(key);
+  if (!rec || *(const uint16_t*)(rec + 0x2fc) == 0xffff || !(rec[0x305] & 1)
+      || !n || n > DK_MAX_ROUND_TIES || index >= n) return;
+  int now = game_date();
+  if (now < 0 || now / 365 != (int)(key.round.day / 365) || now >= (int)key.round.day) return;
+  unsigned target_day = key.leg ? key.round.second_day : key.round.day;
+  if (!target_day) return;
+  const unsigned char* day = domestic_calendar_day(target_day);
+  if (!day || *(const uint16_t*)(day + lay_day_count()) >= lay_day_ids()) return;
+  int free_slot = 0;
+  for (int d = 0; d < lay_day_ids(); d++) free_slot |= lay_day_id(day, d) == 0xffff;
+  if (!free_slot) return;
+  uint32_t cap;
+  const unsigned char* table = car_matches(&cap);
+  if (!table) return;
+  uint32_t m = 0;
+  while (m < cap && kc_mid(table + (size_t)m * MATCH_STRIDE) != 0xffff) m++;
+  if (m == cap) return;
+  uint32_t handles[2 * DK_MAX_ROUND_TIES];
+  for (unsigned t = 0; t < n; t++)
+    for (unsigned s = 0; s < 2; s++) {
+      uint32_t h = club_of_id(pairs[t][s]);
+      if ((h >> 14) != pairs[t][s]) return;
+      handles[2 * t + s] = h;
+    }
+  u32vec vec = {handles, handles + 2 * n, handles + 2 * n};
+  unsigned leg = key.round.second_day ? key.leg : 2;
+  if (!((kc_create_fn)(uintptr_t)(g_base + CREATE_RVA))(0, &vec, key.reg, key.round.kind, leg, index))
+    return;
+  uint32_t* slot = (uint32_t*)domestic_native_slot(ko_round(key.reg, key.round.kind),
+                                                 key.reg, key.round.kind, index, n);
+  if (!slot) return;
+  uint16_t* ids = (uint16_t*)(slot + 2);
+  unsigned char* match = ko_match(ids[key.leg ? 1 : 0], key.reg);
+  if (!match || match[6] != key.round.kind || (match[7] & 0x40)) return;
+  uint32_t mid = kc_mid(match);
+  const unsigned char* calendar = day - (size_t)(target_day % 365) * lay_day_size();
+  for (unsigned d = 0; d < 365; d++)
+    for (int k = 0; k < lay_day_ids(); k++)
+      if (lay_day_id(calendar + (size_t)d * lay_day_size(), k) == mid) return;
+  uint32_t home = handles[2 * index], away = handles[2 * index + 1];
+  slot[0] = home;
+  slot[1] = away;
+  *(uint32_t*)(match + 0x14) = key.leg ? away : home;
+  *(uint32_t*)(match + 0x18) = key.leg ? home : away;
+  unsigned char schedule_ctx[256] = {0};
+  ((kc_sched_fn)(uintptr_t)(g_base + KC_SCHED_RVA))(schedule_ctx, target_day % 365, mid);
+}
+
+/* Native adapter used by the Advanced domestic runtime on the serialized game thread. */
+static const dk_runtime DOMESTIC_NATIVE_IO = {domestic_native_read, domestic_native_create, 0};
+#include "fl26domestic_runtime.h"
+
+/* Dormant readback for the replica layout. A master-scoped or undated match
+   cannot establish group/edition ownership and stops the handoff. */
+static inline int domestic_group_read(const dg_stage* stage, dg_result* out, unsigned* count)
+{
+  if (!g_base || !stage->bracket.edition || stage->bracket.reg >= DOMESTIC_ID_LIMIT
+      || g_domestic_owners[stage->bracket.reg][0] != stage->bracket.cid) return 0;
+  uint16_t cid = stage->bracket.cid;
+  const unsigned char* master = get_rec(stage->master);
+  if (!master || *(const uint32_t*)(master + 0x80) != cid) return 0;
+  for (unsigned g = 0; g < stage->groups; g++) {
+    const unsigned char* row = get_rec(dg_group_reg(stage, g));
+    if (!row || *(const uint32_t*)(row + 0x80) != cid) return 0;
+  }
+  uint32_t cap;
+  const unsigned char* table = car_matches(&cap);
+  if (!table) return 0;
+  unsigned n = 0;
+  for (uint32_t i = 0; i < cap; i++) {
+    const unsigned char* m = table + (size_t)i * MATCH_STRIDE;
+    uint32_t mid = kc_mid(m);
+    if (mid == 0xffff) continue;
+    uint16_t reg = *(const uint16_t*)(m + 4);
+    if (reg == stage->master) return 0;
+    if ((reg & 1023) != stage->master) continue;
+    if ((reg >> 10) > stage->groups) return 0;
+    int day = ko_mdate(m);
+    if (day < 0 || n == stage->games_count) return 0;
+    int played = (m[7] & 0x40) != 0;
+    /* dg_qualify proves the exact absolute date and pair for this edition. */
+    out[n++] = (dg_result){mid, stage->bracket.edition, (uint32_t)day,
+                          *(const uint32_t*)(m + 0x14) >> 14, *(const uint32_t*)(m + 0x18) >> 14,
+                          cid, reg, played ? DK_PLAYED : DK_PENDING,
+                          played ? m[0x1c] : 0, played ? m[0x1f] : 0};
+  }
+  *count = n;
+  return 1;
+}
+
+static int domestic_empty_master(const unsigned char* row, uint16_t reg, uint16_t cid)
+{
+  /* Loaded record layout, not CompetitionRegulation.bin. */
+  return row && *(const uint16_t*)row == reg && *(const uint32_t*)(row + 0x80) == cid
+      && *(const uint16_t*)(row + 0x76) == 0xffff && *(const uint32_t*)(row + 0x84) == 3
+      && *(const uint16_t*)(row + 0x2fc) == 0xffff && !(row[0x305] & 1)
+      && !rec_count((void*)row) && !(row[0x30c] & 0x7f)
+      && (!((*(const uint32_t*)(row + 0x300) >> 19) & 0x3f) || *(const uint32_t*)(row + 0x88) == 0xffffffffu);
+}
+
+__declspec(dllexport) int fl26_swiss_domestic_door(uint16_t reg, domestic_record_fn record,
+                                                domestic_matches_fn matches, int confirmed)
+{
+  uint16_t pending_reg = g_domestic_door_reg;
+  const unsigned char* pending = g_domestic_door_record;
+  g_domestic_door_reg = 0;
+  g_domestic_door_record = 0;
+  if (g_base || reg >= DOMESTIC_ID_LIMIT || !g_domestic_owners[reg][1]
+      || !record || !matches || (confirmed && (confirmed != 1 || pending_reg != reg))) return 0;
+  const unsigned char* row = record(reg);
+  if ((confirmed && row != pending) || !domestic_empty_master(row, reg, g_domestic_owners[reg][0])
+      || matches(reg) != 0) return 0;
+  if (!confirmed) {
+    g_domestic_door_reg = reg;
+    g_domestic_door_record = row;
+  }
+  /* Only a synchronous confirmed result is eligible for replacement. There is
+     no registration consumer or season-persistent permission in this slice. */
+  return confirmed ? DOMESTIC_HANDOFF_READY : DOMESTIC_DOOR_REFUSE;
+}
+
+#ifdef DOMESTIC_POC_REGISTER
+#include "fl26domestic_poc_register.h"
+#endif
+
+__declspec(dllexport) int fl26_swiss_domestic_owners(const uint16_t* v, int words)
+{
+  if (g_base) return -1;                 /* legacy install has already started */
+  g_domestic_door_reg = 0;
+  g_domestic_door_record = 0;            /* reinitialization invalidates any incomplete handoff */
+  g_domestic_declared = 1;              /* even an invalid declaration must fail closed */
+  if (!v || words < 2 || v[0] != 1 || !v[1] || v[1] >= DOMESTIC_ID_LIMIT
+      || words != 2 + 3 * v[1]) return -1;
+  uint16_t pending[DOMESTIC_ID_LIMIT][2] = {{0}};
+  uint8_t used[DOMESTIC_ID_LIMIT] = {0};
+  for (int i = 0; i < v[1]; i++) {
+    uint16_t cid = v[2 + 3 * i], reg = v[3 + 3 * i], suppress = v[4 + 3 * i];
+    if (!cid || cid >= DOMESTIC_ID_LIMIT || !reg || reg >= DOMESTIC_ID_LIMIT || suppress > 1
+        || used[cid] || pending[reg][0] || (g_kc.on && reg == g_kc.reg)) return -1;
+    for (int j = 0; j < g_nccup; j++)
+      if (reg == g_ccup[j].reg || reg == g_ccup[j].ko) return -1;
+    pending[reg][0] = cid;
+    pending[reg][1] = suppress;
+    used[cid] = 1;
+  }
+  if (g_domestic_count)
+    return memcmp(g_domestic_owners, pending, sizeof pending) == 0 ? g_domestic_count : -1;
+  memcpy(g_domestic_owners, pending, sizeof pending);
+  return g_domestic_count = v[1];
+}
+
 __declspec(dllexport) int fl26_swiss_install(uint64_t exe_base, const uint16_t* regs, int nregs)
 {
+  if (!domestic_runtime_ready()) {
+    logf("fl26swiss: advanced domestic cup execution contract is incomplete");
+    return DOMESTIC_STAGED_ONLY;
+  }
   if (!regs || nregs < 1 || nregs > MAX_REGS) return 9;
   g_base = exe_base;
   /* FL27: set_clubs starts with SmokePatch's jmp -- their league phase for the Champions and

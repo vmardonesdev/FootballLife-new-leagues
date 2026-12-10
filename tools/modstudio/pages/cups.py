@@ -2,13 +2,16 @@
 import os
 from copy import deepcopy
 from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QSizePolicy, QMessageBox)
 from ..i18n import _
 from .. import filecache, i18n, theme, qualification_data as Q
 from ..editor_containers import SectionTabs
+from ..project import is_27
 from ..ui import error, hint
 from .builder import BuilderPage, PictureField
-from .cup_editors import GameCupsEditor, OurCupsEditor, CupConflict
+from .cup_editors import CupEditor, GameCupsEditor, OurCupsEditor, CupConflict
+from .domestic import DomesticEditor
 from .continental import ContinentalEditor
 from .international import InternationalEditor
 
@@ -37,11 +40,17 @@ class Cups(BuilderPage):
         self.outer.setSpacing(6)
         self.discard_button = self.action("Discard changes", lambda: self.discard_section(self.current_section()))
         self.apply_button = self.action("Apply", lambda: self.apply_section(self.current_section()), "primary")
+        self.add_cup = self.action("Add Cup", self.add_domestic_cup, "primary")
+        self.add_cup.setEnabled(False)
+        self.remove_cups = self.action("Remove Cups", self.remove_domestic_cups, "danger")
+        self.remove_cups.setEnabled(False)
         self.discard_button.setEnabled(False)
         self.apply_button.setEnabled(False)
         self.more_button = self.more([("Competition names", lambda: app.page("NewLeagues").competition_names()),
                    ("Competition IDs", lambda: app.page("NewLeagues").competition_ids()),
                    ("Trophies", lambda: app.open_page("Trophies"))])
+        self.recheck_plan = QAction(_("Recheck Plan"), self)
+        self.recheck_plan.triggered.connect(self.recheck_domestic_plan)
         # Keep the shared theme's original action dimensions and the 8px
         # title/help separation, independent of the page's vertical spacing.
         self.outer.takeAt(0)
@@ -60,11 +69,13 @@ class Cups(BuilderPage):
         self.outer.insertWidget(0, self.header)
         self.tabs = SectionTabs()
         self.outer.addWidget(self.tabs, 1)
-        self.sections = []
+        self.sections = []           # legacy transactions mounted by Domestic
+        self.tab_sections = []
         # International (feature/cwc32): FIFA's club cups -- the Intercontinental, the Club World Cup of 32
         for title, factory in (("Game Countries", GameCupsEditor), ("Our Countries", OurCupsEditor),
+                               ("Domestic", DomesticEditor),
                                ("Continental", ContinentalEditor), ("International", InternationalEditor)):
-            body = QWidget()
+            body = QWidget(self)
             layout = QVBoxLayout(body)
             # Real space outside the tab bar, not padding inside its labels.
             layout.setContentsMargins(0, 9 if factory is ContinentalEditor else 10, 0, 0)
@@ -73,16 +84,20 @@ class Cups(BuilderPage):
             layout.addWidget(message)
             section = Section(body=body, layout=layout, message=message, apply=self.apply_button,
                               discard=self.discard_button, factory=factory, editor=None, inputs=None, pictures={},
-                              page=self, owed=None)
+                              page=self, owed=None, dirty=False)
             if factory is ContinentalEditor:
                 self.continental_section = section
             elif factory is InternationalEditor:
                 self.international_section = section
+            elif factory is DomesticEditor:
+                self.domestic_section = section
             else:
                 self.sections.append(section)
+                body.hide()
+                continue
+            self.tab_sections.append(section)
             self.tabs.addTab(body, _(title))
-        # in the order of the tabs: current_section() is all_sections[tab index]
-        self.all_sections = self.sections + [self.continental_section, self.international_section]
+        self.all_sections = self.sections + [self.continental_section, self.international_section, self.domestic_section]
         self.tabs.currentChanged.connect(self.section_changed)
         self._recipe = None
         self._key = None
@@ -93,11 +108,70 @@ class Cups(BuilderPage):
         self.project.changed.connect(self.queue_refresh)
 
     def current_section(self):
-        return self.all_sections[self.tabs.currentIndex()]
+        section = self.tab_sections[self.tabs.currentIndex()]
+        if section is self.domestic_section:
+            editor = dict.get(section, "editor")
+            if editor is not None and (editor.bulk_sources or editor.restoring_classic()):
+                return section
+            for legacy in self.sections:
+                if not legacy["dirty"]:
+                    continue
+                mounted = dict.get(legacy, "editor")
+                draft = legacy["owed"][1] if legacy["owed"] else None
+                if ((mounted and mounted.has_removals())
+                        or (draft and CupEditor.removed_flags(draft["state"], draft["initial"]))):
+                    return legacy
+            if editor is not None and editor.active_legacy is not None:
+                return editor.active_legacy
+        return section
+
+    def domestic_selection_changed(self):
+        if dict.get(self.domestic_section, "editor") is not None:
+            self.update_buttons(self.current_section())
+        self.update_cup_actions()
+
+    def update_cup_actions(self):
+        domestic = self.tabs.currentWidget() is self.domestic_section["body"]
+        editor = dict.get(self.domestic_section, "editor") if domestic else None
+        self.add_cup.setVisible(domestic)
+        self.add_cup.setEnabled(bool(editor and editor.can_add))
+        self.remove_cups.setVisible(domestic)
+        self.remove_cups.setEnabled(bool(editor and editor.can_remove))
+        menu = self.more_button.menu()
+        if editor and editor._active and editor.fl27 and editor.project.base and editor._active.code in editor.requests:
+            if self.recheck_plan not in menu.actions():
+                menu.addAction(self.recheck_plan)
+        else:
+            menu.removeAction(self.recheck_plan)
+
+    def recheck_domestic_plan(self):
+        editor = dict.get(self.domestic_section, "editor")
+        if editor is not None:
+            editor.check_plan()
+
+    def add_domestic_cup(self):
+        editor = self.domestic_section["editor"]
+        if editor is not None:
+            editor.add_competition()
+
+    def remove_domestic_cups(self):
+        editor = self.domestic_section["editor"]
+        if editor is not None:
+            editor.remove_cups()
 
     def show_international(self):
         """the International tab (the old Leagues > More > Club World Cup comes here)"""
-        self.tabs.setCurrentIndex(self.all_sections.index(self.international_section))
+        self.tabs.setCurrentWidget(self.international_section["body"])
+
+    def show_domestic(self, source=None, *, competition=None):
+        self.tabs.setCurrentWidget(self.domestic_section["body"])
+        editor = self.domestic_section["editor"]
+        if editor is not None and (source or competition):
+            item = editor.items.get(competition) if competition else next(
+                (item for key, item in editor.items.items() if key[0] == source), None)
+            if item is not None:
+                editor.search.clear()
+                editor.tree.setCurrentItem(item)
 
     def heightForWidth(self, width):
         # Status/banner text wraps, so the outer scroll area queries height-for-width.
@@ -107,7 +181,9 @@ class Cups(BuilderPage):
 
     def section_changed(self, _index):
         self.tabs.updateGeometry()
+        self.tab_sections[self.tabs.currentIndex()]["editor"]  # pay the visible editor's deferred load
         self.update_buttons(self.current_section())
+        self.update_cup_actions()
 
     def sync_international_plan(self):
         continental = dict.get(self.continental_section, "editor")
@@ -194,6 +270,11 @@ class Cups(BuilderPage):
         self.capture()
         return bool(self._drafts)
 
+    def retire_domestic(self):
+        editor = dict.get(self.domestic_section, "editor")
+        if editor is not None:
+            editor.retire()
+
     def owe(self, section, draft=None):
         """replace_editor(section, draft) a moment later: the old editor goes now, the new one is
         built when the window has painted the tab on screen, or the moment anybody asks for it
@@ -202,6 +283,8 @@ class Cups(BuilderPage):
         old = dict.get(section, "editor") if section["owed"] is None else None
         view = old.view_state() if old is not None else (section["owed"] or ({}, None))[0]
         if old is not None:
+            if isinstance(old, DomesticEditor):
+                old.retire()
             section["layout"].removeWidget(old)
             old.hide()
             old.deleteLater()
@@ -220,7 +303,7 @@ class Cups(BuilderPage):
 
     def pay_next(self):
         for section in self.all_sections:
-            if section["owed"] is not None:
+            if section["owed"] is not None and not any(section is legacy for legacy in self.sections):
                 self.pay(section)
                 self._owed_timer.start()          # the next one after another turn of the window
                 return
@@ -230,6 +313,8 @@ class Cups(BuilderPage):
         old = section["editor"]
         view = old.view_state() if old is not None else (view or {})
         if old is not None:
+            if isinstance(old, DomesticEditor):
+                old.retire()
             section["layout"].removeWidget(old)
             old.hide()
             old.deleteLater()
@@ -237,9 +322,13 @@ class Cups(BuilderPage):
         section["pictures"] = {}
         if section["factory"] is GameCupsEditor and self.project.base is None and draft is None:
             self.message(section, _("The game's tables are not unpacked yet."))
+            self.update_draft_tab(section, False)
         else:
             with theme.quiet(section["body"]):
-                editor = section["factory"](section["body"], self.project, draft=draft)
+                if section is self.domestic_section:
+                    editor = DomesticEditor(section["body"], self.project, page=self, draft=draft)
+                else:
+                    editor = section["factory"](section["body"], self.project, draft=draft)
                 if isinstance(editor, (GameCupsEditor, OurCupsEditor)):
                     editor.suppress_cell_highlight()
             section["editor"] = editor
@@ -255,9 +344,19 @@ class Cups(BuilderPage):
             section["layout"].addWidget(editor, 1)
             self.update_section(section)
         self.update_buttons(section)
+        if section is self.domestic_section:
+            self.update_cup_actions()
         # Snapshot only this section's small input projection; unrelated player/
         # team data is never copied. Widget drafts have their own conflict baseline.
         section["inputs"] = deepcopy(self.section_inputs(section, self.table_inputs()))
+        domestic = dict.get(self.domestic_section, "editor")
+        if domestic is not None and any(section is legacy for legacy in self.sections):
+            QTimer.singleShot(0, lambda: self.remount_legacy(section))
+
+    def remount_legacy(self, section):
+        editor = dict.get(self.domestic_section, "editor")
+        if editor is not None:
+            editor.refresh_legacy(section)
 
     def update_buttons(self, section):
         if section is not self.current_section():
@@ -271,10 +370,14 @@ class Cups(BuilderPage):
         section["discard"].setToolTip(status)
 
     def update_draft_tab(self, section, dirty):
+        section["dirty"] = dirty
         if section is self.continental_section or section is self.international_section:
-            index = self.all_sections.index(section)
+            index = self.tabs.indexOf(section["body"])
             title = _("Continental") if section is self.continental_section else _("International")
             self.tabs.setTabText(index, title + (" *" if dirty else ""))
+        else:
+            pending = any(s["dirty"] for s in (self.domestic_section, *self.sections))
+            self.tabs.setTabText(self.tabs.indexOf(self.domestic_section["body"]), _("Domestic") + (" *" if pending else ""))
 
     def update_section(self, section):
         editor = section["editor"]
@@ -292,7 +395,7 @@ class Cups(BuilderPage):
             self.refresh()
         self.capture()
         drafts = self._drafts.get(self.project_key(), {})
-        pending = [(section, title) for section, title in ((self.continental_section, "Continental"),
+        pending = [(section, title) for section, title in ((self.domestic_section, "Domestic"), (self.continental_section, "Continental"),
                    (self.international_section, "International")) if self.all_sections.index(section) in drafts]
         if not pending:
             return True
@@ -319,6 +422,17 @@ class Cups(BuilderPage):
         if "players" in recipe:
             proposed["players"] = recipe["players"]
         changed = False
+        if any(section is self.domestic_section for section, _title in pending):
+            domestic = self.domestic_section["editor"]
+            if domestic is not None and domestic.bulk_sources:
+                try:
+                    changed |= domestic.prepare_removals(proposed)
+                except CupConflict as exc:
+                    self.message(self.domestic_section, str(exc))
+                    error(parent, _("Domestic"), str(exc))
+                    return False
+                pending = [(section, "Domestic") for section in self.bulk_sections(self.domestic_section)[:-1]
+                           if not any(section is item for item, _title in pending)] + list(pending)
         qualification_changes = {}
         replaced_domestic_cup = None
         for section, title in pending:
@@ -339,6 +453,13 @@ class Cups(BuilderPage):
                 replacement = (proposed.get("club_world_cup") or {}).get("replace") or ""
                 if replacement.startswith("cup:"):
                     replaced_domestic_cup = replacement[4:]
+        try:
+            game = getattr(self.project.app, "game", None)
+            Q.B.require_advanced_domestic_cup_runtime(proposed.get("advanced_domestic_cups", []),
+                                                      fl27=is_27(game) if game is not None else None)
+        except Q.B.BuildError as exc:
+            error(parent, _("Cups"), str(exc))
+            return False
         if replaced_domestic_cup and any(league.get("cup") and league["name"].strip() == replaced_domestic_cup
                                          for league in recipe.get("leagues") or ()):
             try:
@@ -388,8 +509,12 @@ class Cups(BuilderPage):
             self.capture()
             self._recipe, self._key = self.project.recipe, key
             drafts = self._drafts.get(key, {})
-            now = self.current_section()
+            now = self.tab_sections[self.tabs.currentIndex()]
+            for section in self.sections:
+                self.owe(section, drafts.get(self.all_sections.index(section)))
             for i, section in enumerate(self.all_sections):
+                if any(section is legacy for legacy in self.sections):
+                    continue
                 if section is now:
                     self.replace_editor(section, drafts.get(i))
                 else:
@@ -425,6 +550,46 @@ class Cups(BuilderPage):
         other = [k[1] for k in self._drafts if k != self._key]
         self.say(_("Other worlds have unapplied cup drafts, kept until closing. Reopen their project to resume: %s") % ", ".join(other) if other else "")
 
+    def bulk_sections(self, section):
+        editor = dict.get(section, "editor")
+        if section is not self.domestic_section or not editor or not editor.bulk_sources:
+            return ()
+        return tuple(legacy for source, legacy in zip(("game", "ours"), self.sections)
+                     if source in editor.bulk_sources) + (section,)
+
+    def apply_bulk_removal(self, sections):
+        recipe = self.project.recipe
+        # Only league cup fields can be patched in place. Other editors replace their own top-level fields.
+        proposed = dict(recipe, leagues=[dict(league) for league in recipe.get("leagues", ())])
+        changed = self.domestic_section["editor"].prepare_removals(proposed)
+        rebuild = set()
+        for section in sections:
+            editor = section["editor"]
+            if editor is not None:
+                if not editor.can_rebase(recipe):
+                    rebuild.add(id(section))
+                changed |= editor.apply(proposed)
+        if changed:
+            recipe.clear()
+            recipe.update(proposed)
+        tables = self.table_inputs()
+        for section in sections:
+            if id(section) in rebuild:
+                self.replace_editor(section)
+            else:
+                editor = section["editor"]
+                if editor is not None:
+                    editor.accept_applied()
+                section["inputs"] = deepcopy(self.section_inputs(section, tables))
+                self.update_section(section)
+        self.domestic_selection_changed()
+        self.capture()
+        if changed:
+            self.project.touch(separate_undo=True)
+            domestic = self.domestic_section["editor"]
+            if domestic.requests:
+                domestic.edited()
+
     def apply_section(self, section):
         if self._recipe is not self.project.recipe:
             self.refresh()
@@ -433,6 +598,9 @@ class Cups(BuilderPage):
         if editor is None:
             return
         try:
+            if bulk := self.bulk_sections(section):
+                self.apply_bulk_removal(bulk)
+                return
             changed = editor.apply(self.project.recipe)
         except CupConflict as exc:
             self.message(section, str(exc))
@@ -441,13 +609,14 @@ class Cups(BuilderPage):
         self.replace_editor(section)
         self.capture()
         if changed:
-            self.project.touch()
+            self.project.touch(separate_undo=True)
 
     def discard_section(self, section):
         if self._recipe is not self.project.recipe:
             self.refresh()
             return
-        self.replace_editor(section)
+        for touched in self.bulk_sections(section) or (section,):
+            self.replace_editor(touched)
         self.capture()
 
     def shown(self):

@@ -384,15 +384,19 @@ class RemoveLeaguesDialog(QDialog):
         self.empty.setVisible(all(group.isHidden() for group in self.groups))
         self.update_selection()
 
+    @staticmethod
+    def selection_key(item):
+        return item.text(0)
+
     def check(self, item, column):
         if column != 0:
             return
         if item.parent() is None:
-            names = {league.text(0) for country in self.children(item) for league in self.children(country)}
+            names = {self.selection_key(league) for country in self.children(item) for league in self.children(country)}
         elif item.childCount():
-            names = {league.text(0) for league in self.children(item)}
+            names = {self.selection_key(league) for league in self.children(item)}
         else:
-            names = {item.text(0)}
+            names = {self.selection_key(item)}
         if item.checkState(0) == Qt.Unchecked:
             self.selected.difference_update(names)
         else:
@@ -400,7 +404,7 @@ class RemoveLeaguesDialog(QDialog):
         self.update_selection()
 
     def check_visible(self):
-        self.selected.update(item.text(0) for item in self.visible_leagues())
+        self.selected.update(self.selection_key(item) for item in self.visible_leagues())
         self.update_selection()
 
     def clear_selection(self):
@@ -420,7 +424,7 @@ class RemoveLeaguesDialog(QDialog):
                 for country in self.children(continent):
                     selected = 0
                     for item in self.children(country):
-                        on = item.text(0) in self.selected
+                        on = self.selection_key(item) in self.selected
                         item.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
                         selected += on
                     if selected and (name := country.data(0, ROLE)):
@@ -431,7 +435,7 @@ class RemoveLeaguesDialog(QDialog):
                 self.update_group(continent, checked, total)
         self.counter.setText(_("Selected leagues: %(leagues)d  \u00b7  Affected countries: %(countries)d")
                              % {"leagues": len(self.selected), "countries": len(affected)})
-        self.select_visible.setEnabled(any(item.text(0) not in self.selected for item in self.visible_leagues()))
+        self.select_visible.setEnabled(any(self.selection_key(item) not in self.selected for item in self.visible_leagues()))
         self.deselect_all.setEnabled(bool(self.selected))
         self.review.setEnabled(bool(self.selected))
 
@@ -493,7 +497,7 @@ class Leagues(BuilderPage):
             "- ours: a league your world adds; Edit league changes its clubs, format and division.\n"
             "- changed: a league of the game you changed.\n\n"
             "Drag a league up or down to put the leagues of a continent in order.\n"
-            "Cups > Game Countries / Our Countries edits domestic cups.\n"
+            "Cups > Domestic edits domestic cups.\n"
             "Cups > Continental > Competitions manages continental competitions; Qualification edits their places.\n"
             "UEFA Ranking and First-season clubs are in Cups > Continental > UEFA > Qualification.\n"
             "Game content > Trophies manages trophy assignments.\n"

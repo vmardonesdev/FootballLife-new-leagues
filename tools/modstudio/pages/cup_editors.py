@@ -15,6 +15,43 @@ OUR_FIELDS = OWN_CUP_FIELDS
 GAME_FIELDS = ("league_cup", "super_cup", "name", "logo", "super_name", "super_logo")
 
 
+def cup_removal_problem(recipe, key, *, removing=(), leagues=None, reassigning=False):
+    source, host, role = key
+    replacement = (recipe.get("club_world_cup") or {}).get("replace")
+    if source == "game":
+        prefix = ("glcup", "gsuper")[role]
+        code = "FL_G%03d_%s" % (host, ("LCUP", "SCUP")[role])
+        if replacement == f"{prefix}:{code}":
+            return _("Change the Intercontinental Cup replacement before removing this cup.")
+    elif source == "ours" and role in (0, 1):
+        league = (leagues.get(host, {}) if leagues is not None else
+                  next((row for row in recipe.get("leagues", ()) if row["name"] == host), {}))
+        if replacement == ("cup:" if role == 0 else "super:") + host:
+            return _("Change the Intercontinental Cup replacement before removing this cup.")
+        if role == 0:
+            if league.get("supercup") and ("ours", host, 1) not in removing:
+                return _("Remove the associated Super Cup first.")
+            access = recipe.get("concacaf") or {}
+            reference = f"cup:{host}"
+            if not reassigning and (any(isinstance(row, (tuple, list)) and row and str(row[0]) == str(B.CUP_WINNER)
+                    for field in ("europe", "europe_pre") for row in league.get(field) or ())
+                    or any(row.get("source") == reference
+                           for field in ("champions_access", "regional_access")
+                           for rows in (access.get(field) or {}).values() for row in rows)
+                    or any(reference in rows for rows in (access.get("sources") or {}).values())):
+                return _("Reassign the National Cup Winner places in Continental Qualification before removing this cup.")
+            if not reassigning:
+                from .cup_removal import participation_cleanup
+                try:
+                    if participation_cleanup({row["name"]: row for row in recipe.get("leagues", ())}, {host}):
+                        return _("Remove this cup in Domestic Cups to review its lower-division entries.")
+                except CupConflict as exc:
+                    return str(exc)
+        if (league.get("cinematics") or {}).get("cup" if role == 0 else "super_cup"):
+            return _("Clear this cup's cinematics in the league settings before removing it.")
+    return ""
+
+
 def league_source(league):
     return {k: league[k] for k in OUR_FIELDS + ("name", "above", "season", "exhibition", "others")
             if k in league}
@@ -173,8 +210,26 @@ class CupEditor(QWidget):
         return {L["name"]: league_source(L) for L in recipe.get("leagues") or []
                 if L.get("above") in (None, "") and not L.get("exhibition") and not L.get("others")}
 
+    def can_rebase(self, recipe):
+        return self.sources(recipe) == self._sources
+
+    def accept_applied(self):
+        self._initial = self.state()
+        self._sources = self.sources(self.project.recipe)
+        self._values = self.row_values()
+        self._base = self.project.base
+
+    @staticmethod
+    def removed_flags(state, initial):
+        return any(before and not after for key, values in state.items() if key in initial
+                   for before, after in zip(initial[key][::3], values[::3]))
+
+    def has_removals(self):
+        return self.removed_flags(self.state(), self._initial)
+
     def apply(self, recipe):
-        dirty = self.dirty_keys()
+        state = self.state()
+        dirty = {key for key, values in state.items() if values != self._initial.get(key)}
         if not dirty:
             return False
         if self._base != self.project.base:
@@ -215,6 +270,18 @@ class CupEditor(QWidget):
                     merged.pop(field, None)
                 else:
                     merged[field] = value
+            if isinstance(self, GameCupsEditor):
+                for role, field in enumerate(("league_cup", "super_cup")):
+                    if now and now.get(field, role == 0) and not merged.get(field, role == 0):
+                        if problem := cup_removal_problem(recipe, ("game", key, role)):
+                            raise CupConflict(problem)
+            else:
+                for role, field in enumerate(("cup", "supercup", "league_cup")):
+                    if now.get(field) and not merged.get(field):
+                        if problem := cup_removal_problem(recipe, ("ours", key, role),
+                                                         removing={("ours", key, 1)} if not merged.get("supercup")
+                                                         and not state[key][3] else ()):
+                            raise CupConflict(problem)
             if isinstance(self, OurCupsEditor) and merged.get("supercup") and not merged.get("cup"):
                 raise CupConflict(_("The national cup changed elsewhere. Discard to reload the current project before enabling its super cup."))
             patches[key] = patch
@@ -322,8 +389,10 @@ class GameCupsEditor(CupEditor):
 
     def value(self):
         cups = []
+        saved = {str(c.get("league")) for c in self.project.recipe.get("game_cups", ())}
         for rid, lc, ln, lg, sc, sn, sg in self.rows:
-            if not (lc.isChecked() or sc.isChecked()):
+            # Keep previously saved hosts as disabled Classic configurations, including their metadata.
+            if not (lc.isChecked() or sc.isChecked() or str(rid) in saved):
                 continue
             c = {"league": rid, "league_cup": lc.isChecked(), "super_cup": sc.isChecked()}
             for key, w in (("name", ln), ("super_name", sn)):

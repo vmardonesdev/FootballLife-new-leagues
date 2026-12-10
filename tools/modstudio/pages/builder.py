@@ -2114,6 +2114,14 @@ class LeagueDialog(Dialog):
         # Place dynamic schedulers directly in the vertical section stack.
         # Each form only aligns the labels and fields within its own cup.
         self.cup_forms = []
+        self.domestic_links = None
+        self.manage_cups_in_workspace = league is not None and project.league(L["name"]) is not None
+        if league is not None:
+            from .domestic_links import LeagueDomesticLinks
+            self.domestic_links = LeagueDomesticLinks(self)
+            cups.addWidget(self.domestic_links)
+        if not self.manage_cups_in_workspace:
+            cups.addWidget(hint(_("Save the league to manage its cups in Cups → Domestic. Initial Classic settings can be set here.")))
         national = self.add_cup_form(cups)
         self.national_heading = self.heading(national, "National cup")
         self.national_admin = hint(_("The top division manages the national cup. Original game cups are managed by the game."))
@@ -2239,6 +2247,8 @@ class LeagueDialog(Dialog):
             field = LeagueLogoField(self.logo_paths, key, project)
             duplicate = LeagueLogoField(self.logo_paths, key, project)
             appearance.addRow(_(label), field)
+            if self.manage_cups_in_workspace and attr in ("cup_logo", "supercup_logo", "lcup_logo"):
+                appearance.setRowVisible(field, False)
             if attr == "po_logo":
                 duplicate.empty = "Default"
                 duplicate.show_it(notify=False)
@@ -2445,6 +2455,8 @@ class LeagueDialog(Dialog):
         self.stack.setCurrentIndex(index)
         if index == self.PYRAMID:
             self.refresh_pyramid_artwork()
+        elif index == self.CUPS and self.domestic_links:
+            self.domestic_links.refresh()
         self.navigation.setCurrentRow(index)
         self.navigation.currentRowChanged.connect(self.section_changed)
         (self.name if index == self.GENERAL else self.navigation).setFocus()
@@ -2455,6 +2467,8 @@ class LeagueDialog(Dialog):
         self.stack.setCurrentIndex(index)
         if index == self.PYRAMID:
             self.refresh_pyramid_artwork()
+        elif index == self.CUPS and self.domestic_links:
+            self.domestic_links.refresh()
         settings = _settings_of(self.app)
         section = self.SECTIONS[index]
         if settings.get(self.SECTION_SETTING) != section:
@@ -3358,12 +3372,13 @@ class LeagueDialog(Dialog):
         self.lcup.setEnabled(top)
         self.cup_join.setEnabled(joins)
         self.trophy.setEnabled(third)
+        manage_here = not self.manage_cups_in_workspace
         for widgets, visible in (
-            ((self.national_heading,), self.playable()),
-            ((self.national_admin,), self.playable() and not top),
+            ((self.national_heading,), self.playable() and manage_here),
+            ((self.national_admin,), self.playable() and not top and manage_here),
             ((self.cup, self.national_note, self.supercup_heading, self.supercup, self.supercup_note,
-              self.lcup_heading, self.lcup, self.lcup_note), top),
-            ((self.supercup_dependency,), top and not self.cup.isChecked()),
+              self.lcup_heading, self.lcup, self.lcup_note), top and manage_here),
+            ((self.supercup_dependency,), top and not self.cup.isChecked() and manage_here),
             ((self.trophy_heading, self.trophy, self.trophy_note), third),
             ((self.fl27_note,), self.playable() and not self.fl27),
             ((self.cups_note,), not self.playable()),
@@ -3372,7 +3387,8 @@ class LeagueDialog(Dialog):
                 self.cup_form(widget).setRowVisible(widget, visible)
         for button, field in ((self.cup, self.cup_name), (self.supercup, self.supercup_name),
                               (self.lcup, self.lcup_name), (self.trophy, self.trophy_name)):
-            self.cup_form(field).setRowVisible(field, button.isEnabled() and button.isChecked())
+            self.cup_form(field).setRowVisible(field, button.isEnabled() and button.isChecked() and
+                                              (manage_here or button is self.trophy))
         self.cup_join.setVisible(joins)
         self.lcup_days.setVisible(top and self.fl27 and self.lcup.isChecked())
         self.trophy_days.setVisible(third and self.trophy.isChecked())
@@ -3419,7 +3435,8 @@ class LeagueDialog(Dialog):
                     self.promotion_logo_panel.setVisible(bool(active))
                     self.playoff_controls.setVisible(lower or bool(active))
                 else:
-                    self.competition_logo_forms[duplicate].setRowVisible(duplicate, contextual)
+                    self.competition_logo_forms[duplicate].setRowVisible(
+                        duplicate, contextual and (not self.manage_cups_in_workspace or field is self.trophy_logo))
         self.update_configuration()
 
     def formation_state(self, *_args):
@@ -3558,7 +3575,8 @@ class LeagueDialog(Dialog):
              _("Enable both the national cup and super cup to set super cup dates.")),
         ):
             editor.set_phases(phases, reason if enabled else cup_note)
-            editor.setVisible(top or bool(editor.saved_overrides()))
+            editor.setVisible(bool(editor.saved_overrides()) or
+                              (top and (not self.manage_cups_in_workspace or applicable and enabled)))
         self.ap_regular_note.setText(
             _("February to December requires one meeting per opponent, two play-off groups of four and a grand final.")
             if calendar else _("FL26 supports one meeting per opponent in each tournament.") if not self.fl27 else "")
@@ -3896,6 +3914,27 @@ class LeagueDialog(Dialog):
                 L["europe_pre"] = marks
             else:
                 L.pop("europe_pre", None)
+        if self.orig is not None:
+            old_name = self.orig["name"]
+            from .cup_editors import cup_removal_problem
+
+            for index, (flag, control) in enumerate((("cup", self.cup), ("supercup", self.supercup),
+                                                     ("league_cup", self.lcup))):
+                if self.orig.get(flag) and not L.get(flag) and cup_removal_problem(
+                        self.project.recipe, ("ours", old_name, index)):
+                    self.invalid(_("Remove this cup in Domestic Cups to review its dependencies and qualification places."),
+                                 control)
+                    return
+            for request in self.project.recipe.get("advanced_domestic_cups", ()):
+                if not isinstance(request, dict):
+                    continue
+                if request.get("classic") != {"source": "ours", "host": old_name}:
+                    continue
+                flag = "cup" if request["kind"] == "national" else "league_cup"
+                if not L.get(flag) or L.get("above") or L.get("exhibition") or L.get("others"):
+                    self.invalid(_("Restore the associated cup to Classic in Domestic Cups before changing its registration."),
+                                 self.cup if flag == "cup" else self.lcup)
+                    return
         self.league = self.orig if self.orig is not None and self.editor_values() == self.initial_values else L
         self.next_league = next_league
         self.accept()
@@ -6459,7 +6498,7 @@ class NewLeagues(BuilderPage):
         cups = self.app.page("Cups")
         if cups.continental_section["editor"] is None:
             cups.shown()
-        cups.tabs.setCurrentIndex(2)
+        cups.tabs.setCurrentWidget(cups.continental_section["body"])
         editor = cups.continental_section["editor"]
         editor.confederation.setCurrentIndex(editor.confederation.findData(conf))
         editor.tabs.setCurrentIndex(1)
@@ -6507,11 +6546,11 @@ class NewLeagues(BuilderPage):
 
     def game_cups(self):
         self.app.open_page("Cups")
-        self.app.page("Cups").tabs.setCurrentIndex(0)
+        self.app.page("Cups").show_domestic("game")
 
     def our_cups(self):
         self.app.open_page("Cups")
-        self.app.page("Cups").tabs.setCurrentIndex(1)
+        self.app.page("Cups").show_domestic("ours")
 
     def move(self, d):
         i = self.selected()

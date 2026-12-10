@@ -94,6 +94,23 @@ class CountryFlags:
 _FLAGS = OrderedDict()
 
 
+def country_flags_for(project):
+    game = getattr(getattr(project, "app", None), "game", None)
+    folder = getattr(game, "folder", "")
+    recipe = project.recipe
+    world = recipe.get("world") or ""
+    custom = {row["country"]: row["flag"] for row in recipe.get("leagues", []) if row.get("country") and row.get("flag")}
+    if not folder and not custom:
+        return None
+    key = folder, project.base, world, tuple(sorted(custom.items()))
+    if key not in _FLAGS:
+        _FLAGS[key] = CountryFlags(game, project.base, world, custom)
+        if len(_FLAGS) > 8:
+            _FLAGS.popitem(last=False)
+    _FLAGS.move_to_end(key)
+    return _FLAGS[key]
+
+
 class CountryPicker(PopupPicker):
     def __init__(self, title, project=None, *, empty=None, allow_empty=False):
         super().__init__(CountryResults(), title, 300, 340)
@@ -159,26 +176,12 @@ class CountryPicker(PopupPicker):
         project = self.project
         if project is None or not flags:
             return
-        game = getattr(getattr(project, "app", None), "game", None)
-        folder = getattr(game, "folder", "")
-        recipe = project.recipe
-        world = recipe.get("world") or ""
-        custom = {row["country"]: row["flag"] for row in recipe.get("leagues", []) if row.get("country") and row.get("flag")}
-        if not folder and not custom:
-            if self.flag_cache is not None:
-                self.flag_cache = None
-                self.update_flags()
-            return
-        key = folder, project.base, world, tuple(sorted(custom.items()))
-        if key not in _FLAGS:
-            _FLAGS[key] = CountryFlags(game, project.base, world, custom)
-            if len(_FLAGS) > 8:
-                _FLAGS.popitem(last=False)
-        _FLAGS.move_to_end(key)
-        if self.flag_cache is not _FLAGS[key]:
-            self.flag_cache = _FLAGS[key]
+        cache = country_flags_for(project)
+        if self.flag_cache is not cache:
+            self.flag_cache = cache
             self.update_flags()
-        self.flag_cache.request(self, flags)
+        if cache:
+            cache.request(self, flags)
 
     def update_flags(self):
         icons = self.flag_cache.icons if self.flag_cache else {}

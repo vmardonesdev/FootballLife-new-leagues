@@ -470,7 +470,9 @@ def associations_and_legacy():
     legacy.open_qualification = MethodType(builder.NewLeagues.open_qualification, legacy)
     before = copy.deepcopy(app.project.recipe)
     builder.NewLeagues.game_europe(legacy)
-    ok("legacy qualification menu routes into the same draft editor", page.tabs.currentIndex() == 2 and editor(page).tabs.currentIndex() == 1 and app.project.recipe == before)
+    ok("legacy qualification menu routes into the same draft editor",
+       page.tabs.currentWidget() is page.continental_section["body"] and editor(page).tabs.currentIndex() == 1
+       and app.project.recipe == before)
     builder.NewLeagues.europe_first(legacy)
     ok("legacy first-season entry opens the integrated view without committing", editor(page).qualification.first is not None and app.project.recipe == before)
     with patch.object(UI.UefaRankingDialog, "exec", return_value=QDialog.Rejected):
@@ -572,7 +574,7 @@ def layouts():
             window.show()
             window.open_page("Cups")
             page = window.page("Cups")
-            page.tabs.setCurrentIndex(2)
+            page.tabs.setCurrentWidget(page.continental_section["body"])
             e = editor(page)
             before = header_geometry(page)["header_buttons"]
             e.tabs.setCurrentIndex(1)

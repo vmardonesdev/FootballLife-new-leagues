@@ -257,7 +257,7 @@ def production_window():
                     next(a for a in more.menu().actions() if a.text() == "World name and file...").trigger()
                     ok("World name and file keeps its original page", opened.call_args.args == ("NewLeagues",))
                 window.open_page("Cups")
-                cups.tabs.setCurrentIndex(2)
+                cups.tabs.setCurrentWidget(cups.continental_section["body"])
                 e = cups.continental_section["editor"]
                 e.confederation.setCurrentIndex(e.confederation.findData(2))
                 e.tabs.setCurrentIndex(1)
