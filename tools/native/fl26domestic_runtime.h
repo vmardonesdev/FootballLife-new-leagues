@@ -199,7 +199,11 @@ static int dr_refresh_clubs(domestic_runtime_cup* cup, uint32_t* words, uint32_t
     uint32_t teams[DK_MAX_CLUBS];
     unsigned n = stc_league(cup->division_reg[d], teams, DK_MAX_CLUBS);
     unsigned top = cup->top[d];
-    if (n < top || top > count - used) return 0;
+    if (n < top || top > count - used) {
+      logf("domestic diagnostic: division %u has %u clubs, expected %u",
+           (unsigned)cup->division_reg[d], n, top);
+      return 0;
+    }
     for (unsigned i = 0; i < top; i++) {
       if (has_club(selected, used, teams[i])) return 0;
       selected[used] = teams[i];
@@ -209,7 +213,7 @@ static int dr_refresh_clubs(domestic_runtime_cup* cup, uint32_t* words, uint32_t
   }
   if (used != count) return 0;
   if (cup->draw_random) dr_draw_shuffle(selected, entries, count, cup->draw_seed, edition);
-  for (unsigned i = 0; i < count; i++) words[cursor++] = selected[i];
+  for (unsigned i = 0; i < count; i++) words[cursor++] = selected[i] >> 14;
   if (words[0] >= 2) {
     unsigned entry_cursor = 5 + count;
     for (unsigned i = 0; i < count; i++) {
@@ -232,16 +236,25 @@ static int dr_initialize(domestic_runtime_cup* cup)
   uint32_t words[DR_MAX_GRAPH];
   memcpy(words, cup->graph_words, cup->graph_len * sizeof *words);
   words[3] = edition;
-  if (!dr_refresh_clubs(cup, words, edition)) return 0;
+  if (!dr_refresh_clubs(cup, words, edition)) {
+    logf("domestic diagnostic: participant refresh failed");
+    return 0;
+  }
   domestic_knockout graph = {0};
-  if (!domestic_knockout_init(&graph, words, cup->graph_len)) return 0;
+  if (!domestic_knockout_init(&graph, words, cup->graph_len)) {
+    logf("domestic diagnostic: knockout graph rejected");
+    return 0;
+  }
   uint32_t days[DK_MAX_ROUNDS];
   for (unsigned r = 0; r < cup->rounds; r++) {
     days[r] = (uint32_t)dr_abs_day(cup, edition, cup->day[r]);
     if (cup->second[r] && days[r] >= (uint32_t)dr_abs_day(cup, edition, cup->second[r])) return 0;
   }
   dk_round_plan plan[DK_MAX_ROUNDS] = {{0}};
-  if (!dk_plan_rounds(&graph, days, domestic_native_kinds(), plan)) return 0;
+  if (!dk_plan_rounds(&graph, days, domestic_native_kinds(), plan)) {
+    logf("domestic diagnostic: round planning failed");
+    return 0;
+  }
   for (unsigned r = 0; r < cup->rounds; r++) plan[r].rules = cup->rules[r];
   if (cup->second[0]) {
     for (unsigned r = 0; r < cup->rounds; r++) {
@@ -251,7 +264,10 @@ static int dr_initialize(domestic_runtime_cup* cup)
     }
   }
   dk_runner runner = {0};
-  if (!dk_runner_init(&runner, &graph, plan, cup->rounds)) return 0;
+  if (!dk_runner_init(&runner, &graph, plan, cup->rounds)) {
+    logf("domestic diagnostic: runner initialization failed");
+    return 0;
+  }
   cup->graph = graph;
   cup->runner = runner;
   cup->plan[0] = plan[0];
@@ -300,6 +316,8 @@ static void domestic_runtime_tick(void)
       cup->cleaned_edition = 0;
     }
     uint32_t edition = dr_edition(cup);
+    /* Do not initialize before the first contracted edition. */
+    if (edition && edition < cup->graph_words[3]) continue;
     if (!edition || !dr_initialize(cup)) {
       cup->failed = 1;
       logf("fl26swiss: domestic runtime -- reg %u could not initialize edition %u",
