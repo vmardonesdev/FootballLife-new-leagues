@@ -9034,7 +9034,7 @@ def build(pl, base, game, replace=False, log=print, before_full=None, on_ledger=
         legacy_regs = cup_regs(pl.get("cup_ids")) - known
         tables, advanced_ids, domestic_owners = stage_advanced_domestic_cups(
             pl, db, legacy_regs=legacy_regs)
-        M.write_tables(db, *tables)
+        M.write_tables(tmp, *tables)
         for cup in pl["advanced_domestic_cups"]:
             key = "advanced:" + cup["code"]
             pair = advanced_ids.get(key)
